@@ -177,7 +177,11 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const { token, hash } = getDeterministicReportToken(id);
 
+    const isPublishedReport = isPublicNavigationReportStatus(existing.status);
+
     await prisma.$transaction(async (tx) => {
+      const approvedPhotoIds: string[] = [];
+
       for (const input of itemInputs) {
         const itemId = parseRequiredText(input?.id, 'Položka', 100);
         const item = await tx.navigationDocumentationItem.findFirst({
@@ -189,6 +193,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
             clientNote: true,
             navigationPointId: true,
             carrier: true,
+            isVisible: true,
           },
         });
         if (!item) throw new NavigationDocumentationValidationError('Položka do tohoto reportu nepatří.');
@@ -229,6 +234,11 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
           : null;
         const snapshot = buildSnapshotItem({ id: item.id, clientNote, customDirection, navigationPoint, carrier: item.carrier, selectedPhoto });
 
+        const effectiveVisible = input.isVisible === undefined ? item.isVisible : Boolean(input.isVisible);
+        if (isPublishedReport && effectiveVisible && selectedPhotoId) {
+          approvedPhotoIds.push(selectedPhotoId);
+        }
+
         await tx.navigationDocumentationItem.update({
           where: { id: item.id, organizationId: auth.organizationId },
           data: {
@@ -238,6 +248,18 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
             isVisible: input.isVisible === undefined ? undefined : Boolean(input.isVisible),
             snapshot: snapshot as unknown as object,
           },
+        });
+      }
+
+      if (approvedPhotoIds.length > 0) {
+        await tx.photo.updateMany({
+          where: {
+            id: { in: Array.from(new Set(approvedPhotoIds)) },
+            organizationId: auth.organizationId,
+            isPrivate: false,
+            isClientVisible: false,
+          },
+          data: { isClientVisible: true },
         });
       }
 

@@ -410,6 +410,25 @@ export async function POST(request: Request) {
       },
     });
 
+    const publishedPhotoIds = Array.from(
+      new Set(
+        itemInputs
+          .filter((item) => item.isVisible !== false && typeof item.selectedPhotoId === 'string' && item.selectedPhotoId)
+          .map((item) => item.selectedPhotoId as string),
+      ),
+    );
+    if (publishedPhotoIds.length > 0) {
+      await prisma.photo.updateMany({
+        where: {
+          id: { in: publishedPhotoIds },
+          organizationId: auth.organizationId,
+          isPrivate: false,
+          isClientVisible: false,
+        },
+        data: { isClientVisible: true },
+      });
+    }
+
     const { token, hash } = getDeterministicReportToken(createdReport.id);
     const report = await prisma.navigationDocumentationReport.update({
       where: { id: createdReport.id },

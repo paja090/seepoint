@@ -90,6 +90,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const publishedAt = new Date();
     const tokenExpiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
     const updated = await prisma.$transaction(async (tx) => {
+      const approvedPhotoIds: string[] = [];
+
       for (const item of report.items) {
         if (!item.isVisible) continue;
         const carrier = item.carrier || item.navigationPoint?.carrier;
@@ -127,12 +129,29 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           selectedPhoto,
         });
 
+        const finalPhotoId = selectedPhoto?.id ?? (isPhotoDisallowed ? null : item.selectedPhotoId);
+        if (finalPhotoId) {
+          approvedPhotoIds.push(finalPhotoId);
+        }
+
         await tx.navigationDocumentationItem.update({
           where: { id: item.id, organizationId: auth.organizationId },
           data: {
-            selectedPhotoId: selectedPhoto?.id ?? (isPhotoDisallowed ? null : item.selectedPhotoId),
+            selectedPhotoId: finalPhotoId,
             snapshot: snapshotData as unknown as object,
           },
+        });
+      }
+
+      if (approvedPhotoIds.length > 0) {
+        await tx.photo.updateMany({
+          where: {
+            id: { in: Array.from(new Set(approvedPhotoIds)) },
+            organizationId: auth.organizationId,
+            isPrivate: false,
+            isClientVisible: false,
+          },
+          data: { isClientVisible: true },
         });
       }
 
