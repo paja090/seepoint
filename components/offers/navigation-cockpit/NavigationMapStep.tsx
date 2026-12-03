@@ -261,10 +261,12 @@ export function NavigationMapStep({
 
       {/* Slide-over Side Drawer for Point Details */}
       {editingPoint && (() => {
-        const activePoint = points.find((p) => p.id === editingPoint.id) || editingPoint;
+        const activeIndex = points.findIndex((p) => p.id === editingPoint.id);
+        const activePoint = activeIndex >= 0 ? points[activeIndex] : editingPoint;
         return (
           <NavigationPointDrawer
             point={activePoint}
+            pointIndex={activeIndex >= 0 ? activeIndex : 0}
             onClose={handleCloseDetail}
             onUpdatePoint={handleUpdatePoint}
             targets={targets}

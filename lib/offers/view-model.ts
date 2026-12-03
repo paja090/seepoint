@@ -191,6 +191,8 @@ export type OfferView = {
       targetLatitude?: number | null;
       targetLongitude?: number | null;
       color?: string | null;
+      isLabelManual?: boolean;
+      isArrowManual?: boolean;
     }>;
   } | null;
   cityGallery?: { projectId?: string | null; projectTitle?: string | null; concept?: string | null; locationBrief?: string | null; realizationNote?: string | null } | null;

@@ -484,6 +484,8 @@ export function serializeOffer(row: OfferRow, options: { publicToken?: string; p
           routePolyline: point.routePolyline,
           isSelectedByClient: point.isSelectedByClient !== false,
           color: pointColor,
+          isLabelManual: pointSnapshot?.isLabelManual === true,
+          isArrowManual: pointSnapshot?.isArrowManual === true,
         };
       }),
     } : null,

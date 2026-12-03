@@ -29,6 +29,7 @@ import { formatNavigationDistance } from '@/lib/ai-offers/route-direction-helper
 
 interface NavigationPointDrawerProps {
   point: DraftPoint | null;
+  pointIndex?: number;
   onClose: () => void;
   onUpdatePoint: (id: string, updates: Partial<DraftPoint>) => void;
   targets: DraftTarget[];
@@ -42,6 +43,7 @@ interface NavigationPointDrawerProps {
 
 export function NavigationPointDrawer({
   point,
+  pointIndex = 0,
   onClose,
   onUpdatePoint,
   targets,
@@ -57,6 +59,9 @@ export function NavigationPointDrawer({
   const pinVis = getPointPinVisual(point);
   const isPricedMode = proposalMode === 'PRICED_QUOTE';
   const isManualActive = point.distanceSource === 'MANUAL' && Boolean(point.manualDistanceValue?.trim());
+  const autoDesig = formatNavigationPointDesignation({ ...point, isLabelManual: false }, pointIndex, { audience: 'INTERNAL' });
+  const liveDesig = formatNavigationPointDesignation(point, pointIndex, { audience: 'INTERNAL' });
+  const isLabelManual = point.isLabelManual === true;
 
   // Carrier specific dimension suggestions
   const carrierVariantsMap: Record<string, string[]> = {
@@ -84,7 +89,7 @@ export function NavigationPointDrawer({
           </div>
           <div>
             <h2 className="text-sm font-black text-slate-900 truncate max-w-sm">
-              {point.label}
+              {liveDesig.fullTitle}
             </h2>
             <div className="flex items-center gap-2 text-[11px] text-slate-500 font-medium">
               <span>{pinVis.category.shortLabel}</span>
@@ -114,13 +119,53 @@ export function NavigationPointDrawer({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="sm:col-span-2">
-              <label className="block font-bold text-slate-800 mb-1">Název bodu *</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center gap-1.5">
+                  <label className="block font-bold text-slate-800">Název bodu *</label>
+                  {isLabelManual ? (
+                    <span className="rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 text-[10px] font-black">
+                      ✓ Vlastní název
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold">
+                      Automaticky z mapy
+                    </span>
+                  )}
+                </div>
+                {isLabelManual && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePoint(point.id, {
+                        label: autoDesig.fullTitle,
+                        isLabelManual: false,
+                      })
+                    }
+                    className="text-[10px] font-bold text-sky-700 hover:text-sky-900 hover:underline cursor-pointer"
+                    title="Zrušit vlastní název a načítat název opět automaticky z adresy a směru na mapě"
+                  >
+                    Obnovit z mapy
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
-                className="input text-xs font-bold text-slate-900"
-                value={point.label}
-                onChange={(e) => onUpdatePoint(point.id, { label: e.target.value })}
+                className={`input text-xs font-bold text-slate-900 ${
+                  isLabelManual ? 'border-emerald-400 bg-emerald-50/40' : ''
+                }`}
+                value={isLabelManual ? point.label : autoDesig.fullTitle}
+                onChange={(e) =>
+                  onUpdatePoint(point.id, {
+                    label: e.target.value,
+                    isLabelManual: true,
+                  })
+                }
               />
+              {isLabelManual && (
+                <p className="mt-1 text-[11px] text-emerald-700">
+                  Vlastní název má přednost před adresou i směrem z mapy a uloží se přesně v této podobě do nabídky i PDF.
+                </p>
+              )}
             </div>
 
             <div className="sm:col-span-2">
@@ -222,7 +267,7 @@ export function NavigationPointDrawer({
 
           {/* Vzdálenost – Potvrzená pro klienta vs. Interní výpočet z mapy */}
           {(() => {
-            const clientPreview = formatNavigationPointDesignation(point, 0, { audience: 'CLIENT' });
+            const clientPreview = formatNavigationPointDesignation(point, pointIndex, { audience: 'CLIENT' });
             const suggestedFromMap = formatCalculatedDistanceForInput(point.calculatedDistanceMeters);
             return (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
@@ -315,7 +360,7 @@ export function NavigationPointDrawer({
 
                 <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2">
                   <span className="text-slate-500">
-                    Popisek v nabídce: <strong className="text-slate-900">{clientPreview.fullTitle.replace(/^P1 – /, '')}</strong>
+                    Popisek v nabídce: <strong className="text-slate-900">{clientPreview.fullTitle}</strong>
                   </span>
                   {isManualActive && (
                     <button
@@ -382,13 +427,28 @@ export function NavigationPointDrawer({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="block font-bold text-slate-800 mb-1">Směrová šipka (Enum)</label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block font-bold text-slate-800">Směrová šipka (Enum)</label>
+                {point.isArrowManual && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdatePoint(point.id, { isArrowManual: false })}
+                    className="text-[10px] font-bold text-emerald-700 hover:text-sky-700 hover:underline cursor-pointer"
+                    title="Směr je uzamčen ručně – kliknutím povolíte přepis z mapy při přepočtu"
+                  >
+                    ✓ Ručně (odblokovat)
+                  </button>
+                )}
+              </div>
               <select
-                className="input text-xs font-bold text-sky-900"
+                className={`input text-xs font-bold text-sky-900 ${
+                  point.isArrowManual ? 'border-emerald-400 bg-emerald-50/40' : ''
+                }`}
                 value={point.arrowDirectionEnum || 'STRAIGHT'}
                 onChange={(e) =>
                   onUpdatePoint(point.id, {
                     arrowDirectionEnum: e.target.value as DraftPoint['arrowDirectionEnum'],
+                    isArrowManual: true,
                   })
                 }
               >

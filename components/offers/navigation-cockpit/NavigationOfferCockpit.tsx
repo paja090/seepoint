@@ -198,6 +198,8 @@ export function NavigationOfferCockpit({
         visualizationConfig: p.visualizationConfig || null,
         color: p.color || undefined,
         isSelectedByClient: p.isSelectedByClient !== false,
+        isLabelManual: p.isLabelManual === true,
+        isArrowManual: p.isArrowManual === true,
       }));
     }
     return [];
@@ -460,7 +462,7 @@ export function NavigationOfferCockpit({
           // 1. Driving route calculation
           const info = await fetchRouteInfo(p.latitude, p.longitude, ptTarget.latitude, ptTarget.longitude);
 
-          // 2. Truthful arrow direction from geometry
+          // 2. Truthful arrow direction from geometry (preserve user's manual arrow if set)
           let arrowDir = p.arrowDirectionEnum;
           let turnText: 'vpravo' | 'vlevo' | 'rovně' = 'rovně';
           let turnVerb = 'Pokračovat rovně';
@@ -470,9 +472,24 @@ export function NavigationOfferCockpit({
               { latitude: ptTarget.latitude, longitude: ptTarget.longitude },
               info.routePolyline
             );
-            arrowDir = inferred.arrowDirection;
-            turnText = inferred.turnText;
-            turnVerb = inferred.turnVerb;
+            if (!p.isArrowManual) {
+              arrowDir = inferred.arrowDirection;
+              turnText = inferred.turnText;
+              turnVerb = inferred.turnVerb;
+            } else {
+              turnText =
+                arrowDir === 'LEFT' || arrowDir === 'SLANTED_LEFT'
+                  ? 'vlevo'
+                  : arrowDir === 'RIGHT' || arrowDir === 'SLANTED_RIGHT'
+                  ? 'vpravo'
+                  : 'rovně';
+              turnVerb =
+                turnText === 'vlevo'
+                  ? 'Odbočit vlevo'
+                  : turnText === 'vpravo'
+                  ? 'Odbočit vpravo'
+                  : 'Pokračovat rovně';
+            }
           }
 
           // 3. Address resolution
@@ -534,9 +551,9 @@ export function NavigationOfferCockpit({
             ...p,
             ...info,
             address: addr || p.address,
-            label: canonicalLabel,
+            label: p.isLabelManual && p.label.trim() ? p.label : canonicalLabel,
             clientNote: updatedClientNote,
-            ...(arrowDir ? { arrowDirectionEnum: arrowDir } : {}),
+            ...(arrowDir && !p.isArrowManual ? { arrowDirectionEnum: arrowDir } : {}),
             targetId: ptTarget.id,
             targetLatitude: ptTarget.latitude,
             targetLongitude: ptTarget.longitude,
@@ -676,7 +693,7 @@ export function NavigationOfferCockpit({
               longitude: lng,
               ...(freshAddress ? { address: freshAddress } : {}),
               ...routeInfo,
-              ...(arrowDir ? { arrowDirectionEnum: arrowDir } : {}),
+              ...(arrowDir && !p.isArrowManual ? { arrowDirectionEnum: arrowDir } : {}),
             }
           : p
       )
@@ -1101,6 +1118,7 @@ export function NavigationOfferCockpit({
                     ...(syncedFields?.arrowDirectionEnum
                       ? {
                           arrowDirectionEnum: syncedFields.arrowDirectionEnum as DraftPoint['arrowDirectionEnum'],
+                          isArrowManual: true,
                         }
                       : {}),
                   };

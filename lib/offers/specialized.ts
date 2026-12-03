@@ -171,9 +171,34 @@ export function parseNavigationOfferInput(raw: unknown) {
         return rawCfg as Prisma.InputJsonValue;
       })(),
       sitePhotoId: nullable(text(point.sitePhotoId)),
-      priceSnapshot: typeof (point as { color?: unknown }).color === 'string' && (point as { color?: string }).color
-        ? ({ ...((point.priceSnapshot as object) || {}), color: text((point as { color?: string }).color) } as Prisma.InputJsonValue)
-        : (point.priceSnapshot ? (point.priceSnapshot as Prisma.InputJsonValue) : Prisma.DbNull),
+      priceSnapshot: (() => {
+        const baseSnapshot =
+          point.priceSnapshot && typeof point.priceSnapshot === 'object' && !Array.isArray(point.priceSnapshot)
+            ? { ...(point.priceSnapshot as Record<string, unknown>) }
+            : {};
+        const colorVal =
+          typeof (point as { color?: unknown }).color === 'string'
+            ? text((point as { color?: string }).color)
+            : '';
+        if (colorVal) {
+          baseSnapshot.color = colorVal;
+        } else {
+          delete baseSnapshot.color;
+        }
+        if ((point as { isLabelManual?: unknown }).isLabelManual === true) {
+          baseSnapshot.isLabelManual = true;
+        } else {
+          delete baseSnapshot.isLabelManual;
+        }
+        if ((point as { isArrowManual?: unknown }).isArrowManual === true) {
+          baseSnapshot.isArrowManual = true;
+        } else {
+          delete baseSnapshot.isArrowManual;
+        }
+        return Object.keys(baseSnapshot).length > 0
+          ? (baseSnapshot as Prisma.InputJsonValue)
+          : Prisma.DbNull;
+      })(),
       isSelectedByClient: point.isSelectedByClient !== false,
     };
   });

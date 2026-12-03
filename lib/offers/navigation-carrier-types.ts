@@ -524,6 +524,8 @@ export function haversineDistanceMeters(lat1: number, lng1: number, lat2: number
 export function formatNavigationPointDesignation(
   point: {
     label?: string | null;
+    isLabelManual?: boolean | null;
+    priceSnapshot?: unknown;
     address?: string | null;
     pillarNumber?: string | null;
     arrowDirectionEnum?: string | null;
@@ -544,10 +546,17 @@ export function formatNavigationPointDesignation(
   isDistanceConfirmed: boolean;
   confirmedDistance: string;
   calculatedDistance: string;
+  isLabelManual: boolean;
 } {
   const code = `P${index + 1}`;
   const direction = formatNavigationDirectionLabel(point.arrowDirectionEnum || point.arrowDirection);
   const resolvedDist = resolveNavigationDistance(point, options);
+
+  const snapshotManual =
+    Boolean(point.priceSnapshot && typeof point.priceSnapshot === 'object' && !Array.isArray(point.priceSnapshot)) &&
+    (point.priceSnapshot as Record<string, unknown>).isLabelManual === true;
+  const trimmedManualLabel = typeof point.label === 'string' ? point.label.trim() : '';
+  const isLabelManual = (point.isLabelManual === true || snapshotManual) && trimmedManualLabel.length > 0;
 
   // Resolve Street / Location cleanly (never freeze stale baked distance/direction from P1 – ... labels)
   let street = '';
@@ -572,7 +581,23 @@ export function formatNavigationPointDesignation(
   }
 
   if (!street) {
-    street = point.pillarNumber ? `Sloup VO ${point.pillarNumber}` : `Pozice ${index + 1}`;
+    street = isLabelManual
+      ? trimmedManualLabel
+      : (point.pillarNumber ? `Sloup VO ${point.pillarNumber}` : `Pozice ${index + 1}`);
+  }
+
+  if (isLabelManual) {
+    return {
+      code,
+      street,
+      distance: resolvedDist.distance,
+      direction,
+      fullTitle: trimmedManualLabel,
+      isDistanceConfirmed: resolvedDist.isConfirmed,
+      confirmedDistance: resolvedDist.confirmedDistance,
+      calculatedDistance: resolvedDist.calculatedDistance,
+      isLabelManual: true,
+    };
   }
 
   // Assemble standard unified title: P1 – Orlovská – 500 m rovně (or P1 – Orlovská – rovně if unconfirmed for client)
@@ -590,6 +615,7 @@ export function formatNavigationPointDesignation(
     isDistanceConfirmed: resolvedDist.isConfirmed,
     confirmedDistance: resolvedDist.confirmedDistance,
     calculatedDistance: resolvedDist.calculatedDistance,
+    isLabelManual: false,
   };
 }
 

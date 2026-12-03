@@ -90,6 +90,8 @@ export type DraftPoint = {
   visualizationConfig?: import('@/lib/offers/navigation-carrier-types').NavigationVisualizationConfig | null;
   color?: string;
   isSelectedByClient?: boolean;
+  isLabelManual?: boolean;
+  isArrowManual?: boolean;
 };
 
 export type PresentationSettings = {
