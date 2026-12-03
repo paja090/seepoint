@@ -591,6 +591,7 @@ export default async function WorkOrderDetailPage({ params }: { params: Promise<
                     const desig = formatNavigationPointDesignation(
                       {
                         label: point.label,
+                        priceSnapshot: point.priceSnapshot,
                         address: point.address,
                         pillarNumber: point.pillarNumber,
                         arrowDirectionEnum: point.arrowDirectionEnum,
