@@ -4,6 +4,7 @@ import { useState, FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { Zap, CheckCircle2, ShieldAlert, X, Calendar, User, Tag, MapPin, FileText } from 'lucide-react';
 import { useOfferBasket } from '@/context/OfferBasketContext';
+import { ShareSurfaceMapModal } from '@/components/surface-maps/ShareSurfaceMapModal';
 
 type SurfaceInfo = {
   id: string;
@@ -33,6 +34,7 @@ export function BulkOccupancyBookingModal({
   const router = useRouter();
   const { toggleSurface, isSurfaceSelected } = useOfferBasket();
   const [open, setOpen] = useState(false);
+  const [shareMapOpen, setShareMapOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -138,6 +140,15 @@ export function BulkOccupancyBookingModal({
             className="rounded-xl px-3 py-2 text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-900"
           >
             Zrušit výprodej
+          </button>
+          <button
+            type="button"
+            onClick={() => setShareMapOpen(true)}
+            className="flex items-center gap-1.5 rounded-2xl border border-indigo-400 bg-indigo-500/20 px-4 py-2.5 text-xs font-black text-indigo-200 hover:bg-indigo-500 hover:text-white active:scale-95 transition shadow-sm cursor-pointer"
+            title="Vygenerovat sdílenou mapu vybraných ploch s veřejným odkazem"
+          >
+            <MapPin size={15} />
+            <span>🗺️ Vygenerovat mapu ({selectedSurfaces.length} ks)</span>
           </button>
           <button
             type="button"
@@ -330,6 +341,18 @@ export function BulkOccupancyBookingModal({
           </div>
         </div>
       )}
+
+      <ShareSurfaceMapModal
+        isOpen={shareMapOpen}
+        onClose={() => setShareMapOpen(false)}
+        surfaces={selectedSurfaces.map((s) => ({
+          id: s.id,
+          name: s.name,
+          carrierId: s.carrierId,
+          carrierCode: s.carrierCode,
+          city: s.carrierCity,
+        }))}
+      />
     </>
   );
 }

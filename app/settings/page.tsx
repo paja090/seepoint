@@ -6,6 +6,7 @@ import { CompanyRatesSettings } from '@/components/CompanyRatesSettings';
 import { OfferPriceCatalogSettings } from '@/components/offers/OfferPriceCatalogSettings';
 import { MediaPackageSettings } from '@/components/offers/MediaPackageSettings';
 import { PriceListSettings } from '@/components/PriceListSettings';
+import { EmailNotificationTogglesCard } from '@/components/settings/EmailNotificationTogglesCard';
 import { isMissingDatabaseStructureError, productionMigrationMessage } from '@/lib/prisma-errors';
 
 const money = new Intl.NumberFormat('cs-CZ', { style: 'currency', currency: 'CZK', maximumFractionDigits: 0 });
@@ -68,7 +69,11 @@ export default async function Settings() {
         <a href="/settings/email" className="button button-primary text-sm font-bold">
           Spravovat e-maily →
         </a>
-      </div>      {priceError ? (
+      </div>
+
+      <EmailNotificationTogglesCard />
+
+      {priceError ? (
         <section className="card mt-6">
           <h2 className="mb-4 text-xl font-semibold">Ceník nosičů</h2>
           <p className="text-amber-700">{priceError}</p>

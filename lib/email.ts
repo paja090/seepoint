@@ -4,6 +4,8 @@ import { emailBccRecipients, offerBccRecipients, isValidEmailAddress, isValidEma
 import { prisma } from '@/lib/db';
 import { decryptTenantCredential } from '@/lib/email-encryption';
 import { tenantGmailSender, sendThroughTenantGmail } from '@/lib/integrations/gmail-sender';
+import { getManagedNotificationKeyForTemplate, isEmailTemplateEnabledForOrganization } from '@/lib/settings/email-notifications';
+import { getTenantContext } from '@/lib/tenant-context';
 
 export type EmailAttachment = {
   filename: string;
@@ -13,7 +15,7 @@ export type EmailAttachment = {
 
 export type EmailDeliveryResult =
   | { status: 'sent'; provider: 'resend' | 'webhook' | 'gmail'; messageId?: string }
-  | { status: 'skipped'; provider: 'preview' | 'development' };
+  | { status: 'skipped'; provider: 'preview' | 'development' | 'disabled' };
 
 const EMAIL_TIMEOUT_MS = 15_000;
 function skippedEmailProvider(): 'preview' | 'development' | null {
@@ -110,6 +112,15 @@ export async function sendTransactionalEmail(input: {
   metadata?: Record<string, unknown>;
   allowPlatformFallback?: boolean;
 }): Promise<EmailDeliveryResult> {
+  const effectiveOrgId = input.organizationId || getTenantContext()?.organizationId;
+  if (effectiveOrgId && !input.metadata?.isTest && getManagedNotificationKeyForTemplate(input.template)) {
+    const enabled = await isEmailTemplateEnabledForOrganization(effectiveOrgId, input.template).catch(() => true);
+    if (!enabled) {
+      console.info(`[email] Skipped disabled notification template "${input.template}" for org ${effectiveOrgId}`);
+      return { status: 'skipped', provider: 'disabled' };
+    }
+  }
+
   const bodyHtml = input.message
     .split(/\r?\n/)
     .map((line) =>

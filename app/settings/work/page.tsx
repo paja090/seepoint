@@ -1,5 +1,6 @@
 import { AppShell } from '@/components/AppShell';
 import { DailyBriefingSettingsCard } from '@/components/settings/DailyBriefingSettingsCard';
+import { EmailNotificationTogglesCard } from '@/components/settings/EmailNotificationTogglesCard';
 import { WorkCategoriesSettings } from '@/components/settings/WorkCategoriesSettings';
 import { requirePageAccess } from '@/lib/page-auth';
 import Link from 'next/link';
@@ -15,6 +16,7 @@ export default async function WorkSettingsPage() {
         </Link>
       </div>
       <div className="space-y-8">
+        <EmailNotificationTogglesCard />
         <DailyBriefingSettingsCard currentUserEmail={user.email ?? undefined} />
         <WorkCategoriesSettings />
       </div>

@@ -2,6 +2,7 @@ import { AppShell } from '@/components/AppShell';
 import { requirePageAccess } from '@/lib/page-auth';
 import { prisma } from '@/lib/db';
 import { EmailSettingsView } from '@/components/settings/EmailSettingsView';
+import { EmailNotificationTogglesCard } from '@/components/settings/EmailNotificationTogglesCard';
 import { GmailSendingPanel } from '@/components/settings/GmailSendingPanel';
 import { tenantGmailSender } from '@/lib/integrations/gmail-sender';
 import { runWithTenantContext } from '@/lib/tenant-context';
@@ -122,6 +123,7 @@ export default async function EmailSettingsPage() {
           </p>
         </div>
 
+        <EmailNotificationTogglesCard />
         <EmailSettingsView
           initialSettings={serializedSettings}
           initialLogs={serializedLogs}
