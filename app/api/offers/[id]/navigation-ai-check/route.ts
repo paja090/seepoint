@@ -92,15 +92,37 @@ export async function POST(
           ? Math.max(50, Math.round(route.distanceMeters / 50) * 50)
           : point.calculatedDistanceMeters;
 
-        // 2. Truthful arrow direction from geometry
+        const snapshot =
+          point.priceSnapshot && typeof point.priceSnapshot === 'object' && !Array.isArray(point.priceSnapshot)
+            ? (point.priceSnapshot as Record<string, unknown>)
+            : null;
+        const isLabelManual = snapshot?.isLabelManual === true && Boolean(point.label?.trim());
+        const isArrowManual = snapshot?.isArrowManual === true;
+
+        // 2. Truthful arrow direction from geometry (preserve manual arrow if locked)
         let arrowDir: NavigationArrowDirection = point.arrowDirectionEnum || 'STRAIGHT';
         let turnText: 'vpravo' | 'vlevo' | 'rovně' = 'rovně';
         let turnVerb = 'Pokračovat rovně';
         if (routePolyline) {
           const inferred = inferArrowDirectionFromRoute(origin, dest, routePolyline);
-          arrowDir = inferred.arrowDirection as NavigationArrowDirection;
-          turnText = inferred.turnText;
-          turnVerb = inferred.turnVerb;
+          if (!isArrowManual) {
+            arrowDir = inferred.arrowDirection as NavigationArrowDirection;
+            turnText = inferred.turnText;
+            turnVerb = inferred.turnVerb;
+          } else {
+            turnText =
+              arrowDir === 'LEFT' || arrowDir === 'SLANTED_LEFT'
+                ? 'vlevo'
+                : arrowDir === 'RIGHT' || arrowDir === 'SLANTED_RIGHT'
+                ? 'vpravo'
+                : 'rovně';
+            turnVerb =
+              turnText === 'vlevo'
+                ? 'Odbočit vlevo'
+                : turnText === 'vpravo'
+                ? 'Odbočit vpravo'
+                : 'Pokračovat rovně';
+          }
         }
 
         // 3. Municipal zoning evaluation
@@ -151,7 +173,7 @@ export async function POST(
 
         const updatedClientNote = details.commercialPitch;
 
-        // 6. Update in database
+        // 6. Update in database (preserve manual label and arrow)
         const updated = await prisma.navigationPoint.update({
           where: { id: point.id },
           data: {
@@ -162,8 +184,8 @@ export async function POST(
             routeProvider: 'GOOGLE_ROUTES',
             routeCalculatedAt: new Date(),
             routeStatus: 'OK',
-            arrowDirectionEnum: arrowDir,
-            label: canonicalLabel,
+            ...(isArrowManual ? {} : { arrowDirectionEnum: arrowDir }),
+            ...(isLabelManual ? {} : { label: canonicalLabel }),
             clientNote: updatedClientNote,
             targetLatitude: ptTarget.latitude,
             targetLongitude: ptTarget.longitude,

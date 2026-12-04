@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AppShell } from '@/components/AppShell';
 import { OfferProposal } from '@/components/offer/OfferProposal';
+import { CollapsibleOfferPreview } from '@/components/offers/CollapsibleOfferPreview';
 import { OfferActions } from '@/components/offers/OfferActions';
 import { OfferWorkflowStepper } from '@/components/offers/OfferWorkflowStepper';
 import { NavigationOfferWorkflowStepper } from '@/components/offers/NavigationOfferWorkflowStepper';
@@ -45,6 +46,10 @@ export default async function OfferDetailPage({ params }: { params: Promise<{ id
       ? [{ label: 'Koncept projektu', complete: Boolean(offer.cityGallery?.concept) }, { label: 'Lokalita nebo zadání prostoru', complete: Boolean(offer.cityGallery?.locationBrief) }]
       : [{ label: 'Vybrané reklamní plochy', complete: offer.items.length > 0 }, { label: 'Termíny kampaně', complete: offer.items.length > 0 && offer.items.every((item) => item.dateFrom && item.dateTo) }];
   const checks = [{ label: 'Klient a kontaktní osoba', complete: Boolean(offer.client.name && offer.contactPerson && offer.contactEmail) }, ...domainChecks, { label: 'Veřejná prezentace', complete: Boolean(offer.hasPublicLink) }];
+  const publicOfferHref = offer.portalToken ? `/offer/${encodeURIComponent(offer.portalToken)}` : null;
+  const previewSubtitle = offer.offerType === 'NAVIGATION' && offer.navigation
+    ? `${offer.navigation.points.length} navigačních bodů${offer.navigation.city ? ` · ${offer.navigation.city}` : ''} · ve výchozím stavu sbaleno, hotovou nabídku můžete otevřít přímo tlačítkem vpravo.`
+    : 'Ve výchozím stavu sbaleno, aby nepřekáželo při správě nabídky.';
 
   return (
     <AppShell>
@@ -79,10 +84,6 @@ export default async function OfferDetailPage({ params }: { params: Promise<{ id
       ) : (
         <OfferWorkflowStepper converted={offer.converted} events={offer.events} status={offer.status} />
       )}
-
-      {offer.offerType === 'STANDARD_MEDIA' || !offer.offerType
-        ? <OfferProposal offer={toProposalOffer(offer)} token={offer.portalToken ?? offer.id} variant="internal" />
-        : <SpecializedOfferSummary offer={offer} proposalKey={offer.portalToken ?? offer.id} variant="internal" />}
 
       <div className="mt-6 grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="grid gap-6 lg:grid-cols-2">
@@ -136,6 +137,17 @@ export default async function OfferDetailPage({ params }: { params: Promise<{ id
           navigationSelectionSubmitted={(offer.navigation as unknown as { selectionSubmitted?: boolean } | null)?.selectionSubmitted}
         />
       </div>
+
+      <CollapsibleOfferPreview
+        title="Náhled klientské nabídky"
+        subtitle={previewSubtitle}
+        publicHref={publicOfferHref}
+        defaultOpen={false}
+      >
+        {offer.offerType === 'STANDARD_MEDIA' || !offer.offerType
+          ? <OfferProposal offer={toProposalOffer(offer)} token={offer.portalToken ?? offer.id} variant="internal" />
+          : <SpecializedOfferSummary offer={offer} proposalKey={offer.portalToken ?? offer.id} variant="internal" />}
+      </CollapsibleOfferPreview>
     </AppShell>
   );
 }
