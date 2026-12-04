@@ -699,8 +699,8 @@ export function NavigationOfferPublicView({
 
       {/* Target Business Banner (Multiple branches supported) */}
       <div className="overflow-hidden rounded-3xl border border-sky-800/60 bg-gradient-to-br from-sky-950 via-slate-900 to-slate-950 p-6 text-white shadow-xl lg:p-8">
-        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-start gap-4 flex-1">
+        <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex items-start gap-4 flex-1 min-w-0">
             {targets[0]?.photoUrl || targetPhotoUrl ? (
               <button
                 type="button"
@@ -843,13 +843,13 @@ export function NavigationOfferPublicView({
       </div>
 
       {/* 🧭 Client Point Selection & Interactive Guide */}
-      <div className="rounded-3xl border-2 border-emerald-300 bg-gradient-to-r from-emerald-50/95 via-white to-sky-50/90 p-5 sm:p-6 shadow-sm space-y-3">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
+      <div className="rounded-3xl border-2 border-emerald-300 bg-gradient-to-r from-emerald-50/95 via-white to-sky-50/90 p-5 sm:p-6 shadow-sm">
+        <div className="flex flex-col gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-sm font-black text-lg">
               ✓
             </span>
-            <div className="space-y-1">
+            <div className="space-y-1.5 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-base font-black text-slate-950">
                   Vyberte si navigační body do nabídky podle svých představ
@@ -862,13 +862,13 @@ export function NavigationOfferPublicView({
                   Vybráno: {selectedPointIds.length} z {navigation.points.length} bodů
                 </span>
               </div>
-              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed max-w-3xl">
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed max-w-4xl">
                 Nemusíte realizovat celou navrženou síť. Níže na mapě a v seznamu můžete u každého navigačního bodu kliknout na tlačítko <strong>„+ Vybrat do nabídky“</strong> nebo <strong>„✓ Vybráno v nabídce“</strong> a zvolit si pouze ty pozice, které vám vyhovují. Rozpočet a celková cena se automaticky přizpůsobí vašemu výběru.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 border-t border-emerald-200/70 pt-3">
             <button
               type="button"
               disabled={selectionSubmitted}
