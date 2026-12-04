@@ -9,6 +9,7 @@ import { carrierTypeLabel, mediaTypeLabel, parseCarrierFilters } from '@/lib/car
 import { getCarrierFilterOptions, getCarriersPage } from '@/lib/db';
 import { getActiveCarrierTypes } from '@/lib/carrier-type-catalog';
 import { ProjectSubNav } from '@/components/navigation/ProjectSubNav';
+import { CarrierBasketToggleButton } from '@/components/carriers/CarrierBasketToggleButton';
 
 export const dynamic = 'force-dynamic';
 
@@ -359,6 +360,18 @@ export default async function Carriers({ searchParams }: { searchParams: Promise
                         📜 Audit
                       </Link>
                     )}
+                    <CarrierBasketToggleButton
+                      surface={{
+                        id: primaryNavSurface?.id || carrier.id,
+                        name: displayName,
+                        carrierId: carrier.id,
+                        carrierCode: carrier.code,
+                        carrierName: carrier.name,
+                        city: carrier.city || '',
+                        price: primaryNavSurface?.price ? Number(primaryNavSurface.price) : undefined,
+                        mediaType: primaryNavSurface?.mediaType || undefined,
+                      }}
+                    />
                     <Link
                       href={`/map?carrier=${carrier.id}`}
                       className="py-2 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition"
@@ -573,6 +586,19 @@ export default async function Carriers({ searchParams }: { searchParams: Promise
                             📜 Audit
                           </Link>
                         )}
+                        <CarrierBasketToggleButton
+                          compact
+                          surface={{
+                            id: primaryNavSurface?.id || carrier.id,
+                            name: displayName,
+                            carrierId: carrier.id,
+                            carrierCode: carrier.code,
+                            carrierName: carrier.name,
+                            city: carrier.city || '',
+                            price: primaryNavSurface?.price ? Number(primaryNavSurface.price) : undefined,
+                            mediaType: primaryNavSurface?.mediaType || undefined,
+                          }}
+                        />
                         <Link className="table-action" href={`/map?carrier=${carrier.id}`}>
                           <MapPinned size={13} className="mr-1" />
                           Mapa

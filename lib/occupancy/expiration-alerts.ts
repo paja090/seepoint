@@ -402,7 +402,23 @@ export async function sendExpirationAlertEmailsForOrganization(
   alertableItems: number;
   sentCount: number;
   skippedAlreadySent: number;
+  disabled?: boolean;
 }> {
+  if (!options.force) {
+    const { getEmailNotificationSettings } = await import('@/lib/settings/email-notifications');
+    const notifSettings = await getEmailNotificationSettings(organizationId);
+    if (!notifSettings.occupancyExpirationAlerts) {
+      return {
+        evaluatedDate: normalizeDateOnly(new Date()).toISOString().slice(0, 10),
+        totalItems: 0,
+        alertableItems: 0,
+        sentCount: 0,
+        skippedAlreadySent: 0,
+        disabled: true,
+      };
+    }
+  }
+
   const summary = await collectExpirationsForOrganization(organizationId);
   // Trigger email when there are expired, <=14d items, or exact 30-day milestone items
   const alertable = summary.items.filter(
