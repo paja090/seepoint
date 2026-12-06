@@ -36,11 +36,15 @@ export function simplifyClientName(name: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 
   return norm
-    .replace(/\b(spol s r o|spol sro|spol|s r o|sro|a s|as|v o s|vos|k s|ks|z s|zs|o p s|ops)\b/gi, '')
+    .replace(
+      /\b(prispevkova organizace|pobocny spolek|spol s r o|spol sro|spol|s r o|sro|a s|as|v o s|vos|k s|ks|z s|zs|z u|zu|o p s|ops|nadace|narodni podnik|ceska republika|czech republic|cr)\b/gi,
+      ''
+    )
     .replace(/\s+/g, '')
     .trim();
 }
@@ -89,6 +93,7 @@ export async function findDuplicateClientGroups(organizationId?: string): Promis
     select: {
       id: true,
       name: true,
+      tradingName: true,
       normalizedName: true,
       companyId: true,
       dic: true,
@@ -111,9 +116,10 @@ export async function findDuplicateClientGroups(organizationId?: string): Promis
     orderBy: { createdAt: 'asc' },
   });
 
-  const formattedClients: DuplicateGroupItem[] = clients.map((c) => ({
+  const formattedClients: Array<DuplicateGroupItem & { tradingName: string | null }> = clients.map((c) => ({
     id: c.id,
     name: c.name,
+    tradingName: c.tradingName,
     normalizedName: c.normalizedName,
     companyId: c.companyId,
     dic: c.dic,
@@ -135,23 +141,33 @@ export async function findDuplicateClientGroups(organizationId?: string): Promis
   const byNormalized = new Map<string, DuplicateGroupItem[]>();
   const bySimplified = new Map<string, DuplicateGroupItem[]>();
 
+  const addUniqueToBucket = (bucket: Map<string, DuplicateGroupItem[]>, key: string, item: DuplicateGroupItem) => {
+    if (!bucket.has(key)) bucket.set(key, []);
+    const list = bucket.get(key)!;
+    if (!list.some((x) => x.id === item.id)) {
+      list.push(item);
+    }
+  };
+
   for (const c of formattedClients) {
     if (c.companyId && c.companyId.trim()) {
-      const ico = c.companyId.trim();
-      if (!byIco.has(ico)) byIco.set(ico, []);
-      byIco.get(ico)!.push(c);
+      addUniqueToBucket(byIco, c.companyId.trim(), c);
     }
 
     if (c.normalizedName && c.normalizedName.trim()) {
-      const norm = c.normalizedName.trim();
-      if (!byNormalized.has(norm)) byNormalized.set(norm, []);
-      byNormalized.get(norm)!.push(c);
+      addUniqueToBucket(byNormalized, c.normalizedName.trim(), c);
     }
 
     const sim = simplifyClientName(c.name);
     if (sim && sim.length >= 3) {
-      if (!bySimplified.has(sim)) bySimplified.set(sim, []);
-      bySimplified.get(sim)!.push(c);
+      addUniqueToBucket(bySimplified, sim, c);
+    }
+
+    if (c.tradingName) {
+      const simTrading = simplifyClientName(c.tradingName);
+      if (simTrading && simTrading.length >= 3) {
+        addUniqueToBucket(bySimplified, simTrading, c);
+      }
     }
   }
 
