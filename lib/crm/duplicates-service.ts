@@ -42,7 +42,7 @@ export function simplifyClientName(name: string): string {
 
   return norm
     .replace(
-      /\b(prispevkova organizace|pobocny spolek|spol s r o|spol sro|spol|s r o|sro|a s|as|v o s|vos|k s|ks|z s|zs|z u|zu|o p s|ops|nadace|narodni podnik|ceska republika|czech republic|cr)\b/gi,
+      /\b(prispevkova organizace|pobocny spolek|spol s r o|spol sro|spol|s r o|sro|a s|as|v o s|vos|k s|ks|z s|zs|z u|zu|o p s|ops|nadace|narodni podnik)\b/gi,
       ''
     )
     .replace(/\s+/g, '')
