@@ -7,6 +7,7 @@ import {
   KNOWN_SALESPEOPLE,
   toGoogleSalesSheetsXlsxUrl,
   formatSalesPeriodLabel,
+  findSmartMatchingClient,
   resolveCanonicalSalesperson,
   resolveSalesProjectType,
   parseCampaignDates,
@@ -34,8 +35,10 @@ test('CANONICAL_SALESPEOPLE and KNOWN_SALESPEOPLE correctly unify SeePoint sales
   assert.equal(KNOWN_SALESPEOPLE['zv'].code, 'Z'); // Canonical code is Z
   assert.equal(KNOWN_SALESPEOPLE['zv'].displayCode, 'Z / ZV');
   assert.equal(KNOWN_SALESPEOPLE['s'].code, 'S');
+  assert.equal(KNOWN_SALESPEOPLE['sss'].code, 'S');
+  assert.equal(KNOWN_SALESPEOPLE['ss'].code, 'S');
 
-  // resolveCanonicalSalesperson maps aliases correctly
+  // resolveCanonicalSalesperson maps aliases correctly (including SSS -> Silva)
   assert.equal(resolveCanonicalSalesperson('MK').code, 'M');
   assert.equal(resolveCanonicalSalesperson('MK').displayCode, 'M / MK');
   assert.equal(resolveCanonicalSalesperson('Marek').code, 'M');
@@ -43,6 +46,9 @@ test('CANONICAL_SALESPEOPLE and KNOWN_SALESPEOPLE correctly unify SeePoint sales
   assert.equal(resolveCanonicalSalesperson('ZV').code, 'Z');
   assert.equal(resolveCanonicalSalesperson('MM').code, 'MM');
   assert.equal(resolveCanonicalSalesperson('Silva').code, 'S');
+  assert.equal(resolveCanonicalSalesperson('SSS').code, 'S');
+  assert.equal(resolveCanonicalSalesperson('SSS').displayCode, 'S / SSS');
+  assert.equal(resolveCanonicalSalesperson('SSS').name, 'Silva');
 });
 
 test('resolveSalesProjectType maps shorthand codes to proper Prisma CrmProjectType and labels', () => {
@@ -518,4 +524,78 @@ test('parseGoogleSalesWorkbookXlsx parses all 3 worksheets (ZAKÁZKY, LEADY - Po
   assert.equal(result.crmClients[0].lastBudgetCzk, 30000);
   assert.equal(result.crmClients[0].clientInfo, 'lavičky 900 / ks, CP plná cena · 10 PL klientů');
 });
+
+test('findSmartMatchingClient matches ARES legal names, tradingName, acronyms, stems, and branch suffixes without duplicating', () => {
+  const existing = [
+    {
+      id: 'c_arena',
+      name: 'Komorní scéna Aréna, příspěvková organizace',
+      normalizedName: 'komorní scéna aréna, příspěvková organizace',
+      tradingName: 'Komorní scéna Aréna',
+      companyId: '00534200',
+    },
+    {
+      id: 'c_dpb',
+      name: 'Divadlo Petra Bezruče, příspěvková organizace',
+      normalizedName: 'dpb',
+      tradingName: 'Divadlo Petra Bezruče',
+      companyId: '00025739',
+    },
+    {
+      id: 'c_eruni',
+      name: 'European Research University, z.ú.',
+      normalizedName: 'european research university, z.ú.',
+      tradingName: 'European Research University (ERUNI)',
+      companyId: '14002621',
+    },
+    {
+      id: 'c_vitkovice',
+      name: 'VÍTKOVICE ARÉNA, a.s.',
+      normalizedName: 'vítkovice aréna, a.s.',
+      tradingName: 'VÍTKOVICE ARÉNA',
+      companyId: '25911368',
+    },
+    {
+      id: 'c_lemon',
+      name: 'Health and Beauty shops s.r.o.',
+      normalizedName: 'health and beauty shops s.r.o.',
+      tradingName: 'Lékárna LEMON',
+      companyId: '06084567',
+    },
+    {
+      id: 'c_lidl',
+      name: 'Lidl Česká republika s.r.o.',
+      normalizedName: 'lidl',
+      tradingName: 'Lidl',
+      companyId: '26178541',
+    },
+    {
+      id: 'c_ndm',
+      name: 'Národní divadlo Moravskoslezské',
+      normalizedName: 'národní divadlo moravskoslezské',
+      email: 'hana.marusakova@ndm.cz',
+    },
+    {
+      id: 'c_hruska',
+      name: 'Hruška',
+      normalizedName: 'hruska',
+    },
+  ];
+
+  assert.equal(findSmartMatchingClient('Komorní scéna Aréna', existing)?.id, 'c_arena');
+  assert.equal(findSmartMatchingClient('Divadlo Petra Bezruče', existing)?.id, 'c_dpb');
+  assert.equal(findSmartMatchingClient('DPB', existing)?.id, 'c_dpb');
+  assert.equal(findSmartMatchingClient('ERUNI', existing)?.id, 'c_eruni');
+  assert.equal(findSmartMatchingClient('Vítkovická aréna', existing)?.id, 'c_vitkovice');
+  assert.equal(findSmartMatchingClient('Lékárna LEMON', existing)?.id, 'c_lemon');
+  assert.equal(
+    findSmartMatchingClient('LIDL - ODDELENI NAKUP REKLAMY / MARKETING', existing)?.id,
+    'c_lidl'
+  );
+  assert.equal(findSmartMatchingClient('NDM', existing, 'hana.marusakova@ndm.cz')?.id, 'c_ndm');
+  assert.equal(findSmartMatchingClient('Hruška - Ludgeřovice', existing)?.id, 'c_hruska');
+  assert.equal(findSmartMatchingClient('Hruška -Bartovice', existing)?.id, 'c_hruska');
+  assert.equal(findSmartMatchingClient('Zcela Nová Firma XYZ', existing), null);
+});
+
 

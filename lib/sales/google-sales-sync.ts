@@ -51,7 +51,7 @@ export function toGoogleSalesSheetsXlsxUrl(url: string): string | null {
  * M / MK: Marek Konečný (canonical code: M, display: M / MK)
  * V / VK: Vladimíra Konečná (canonical code: V, display: V / VK)
  * Z / ZV: Zuzana Vavrečková (canonical code: Z, display: Z / ZV)
- * S: Silva (Silvie)
+ * S / SSS: Silva (Silvie) (canonical code: S, display: S / SSS)
  */
 export type CanonicalSalesperson = {
   code: string;
@@ -74,7 +74,7 @@ export const CANONICAL_SALESPEOPLE: CanonicalSalesperson[] = [
     displayCode: 'M / MK',
     name: 'Marek Konečný',
     email: 'marek.konecny@seepoint.cz',
-    aliases: ['m', 'mk', 'konecny', 'konečný', 'marek', 'sss', 'ss', 'sp'],
+    aliases: ['m', 'mk', 'konecny', 'konečný', 'marek', 'sp'],
   },
   {
     code: 'V',
@@ -92,10 +92,10 @@ export const CANONICAL_SALESPEOPLE: CanonicalSalesperson[] = [
   },
   {
     code: 'S',
-    displayCode: 'S',
+    displayCode: 'S / SSS',
     name: 'Silva',
     email: 'silva@seepoint.cz',
-    aliases: ['s', 'silva', 'silvie'],
+    aliases: ['s', 'sss', 'ss', 'silva', 'silvie'],
   },
 ];
 
@@ -103,16 +103,16 @@ export const KNOWN_SALESPEOPLE: Record<string, { code: string; displayCode: stri
   mm: { code: 'MM', displayCode: 'MM', name: 'Miroslav Mec', email: 'mirek.mec@seepoint.cz' },
   m: { code: 'M', displayCode: 'M / MK', name: 'Marek Konečný', email: 'marek.konecny@seepoint.cz' },
   mk: { code: 'M', displayCode: 'M / MK', name: 'Marek Konečný', email: 'marek.konecny@seepoint.cz' },
-  sss: { code: 'M', displayCode: 'M / MK', name: 'Marek Konečný', email: 'marek.konecny@seepoint.cz' },
-  ss: { code: 'M', displayCode: 'M / MK', name: 'Marek Konečný', email: 'marek.konecny@seepoint.cz' },
   sp: { code: 'M', displayCode: 'M / MK', name: 'Marek Konečný', email: 'marek.konecny@seepoint.cz' },
   v: { code: 'V', displayCode: 'V / VK', name: 'Vladimíra Konečná', email: 'vladka.konecna@seepoint.cz' },
   vk: { code: 'V', displayCode: 'V / VK', name: 'Vladimíra Konečná', email: 'vladka.konecna@seepoint.cz' },
   z: { code: 'Z', displayCode: 'Z / ZV', name: 'Zuzana Vavrečková', email: 'zuzana.vavreckova@seepoint.cz' },
   zv: { code: 'Z', displayCode: 'Z / ZV', name: 'Zuzana Vavrečková', email: 'zuzana.vavreckova@seepoint.cz' },
-  s: { code: 'S', displayCode: 'S', name: 'Silva', email: 'silva@seepoint.cz' },
-  silva: { code: 'S', displayCode: 'S', name: 'Silva', email: 'silva@seepoint.cz' },
-  silvie: { code: 'S', displayCode: 'S', name: 'Silva', email: 'silva@seepoint.cz' },
+  s: { code: 'S', displayCode: 'S / SSS', name: 'Silva', email: 'silva@seepoint.cz' },
+  sss: { code: 'S', displayCode: 'S / SSS', name: 'Silva', email: 'silva@seepoint.cz' },
+  ss: { code: 'S', displayCode: 'S / SSS', name: 'Silva', email: 'silva@seepoint.cz' },
+  silva: { code: 'S', displayCode: 'S / SSS', name: 'Silva', email: 'silva@seepoint.cz' },
+  silvie: { code: 'S', displayCode: 'S / SSS', name: 'Silva', email: 'silva@seepoint.cz' },
   lv: { code: 'LV', displayCode: 'LV', name: 'Lenka Valíčková', email: 'lenka.valickova@seepoint.cz' },
   podpora: { code: 'PODPORA', displayCode: 'PODPORA', name: 'Zákaznická podpora' },
 };
@@ -459,6 +459,206 @@ export function isPlaceholderSalesClientName(raw?: string | null): boolean {
     /^doplnit\b/i.test(clean) ||
     /^[\s?.-]+$/.test(clean)
   );
+}
+
+export function stripDiacriticsLower(value?: string | null): string {
+  return (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stemCzechBrandToken(word: string): string {
+  if (word.length < 7) return word;
+  return word.replace(/(?:icka|icky|icke|ice|ska|sky|ske|ova|ovy|ove)$/, '');
+}
+
+export function simplifySalesCompanyBrand(raw?: string | null): {
+  spaced: string;
+  compact: string;
+  tokens: string[];
+  stemmed: string;
+} {
+  const base = stripDiacriticsLower(raw)
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(
+      /\b(prispevkova organizace|pobocny spolek|spol s r o|spol sro|s r o|sro|a s|v o s|vos|k s|z s|zs|z u|zu|o p s|ops|nadace|narodni podnik|ceska republika|czech republic|czech|cr)\b/g,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const tokens = base.split(' ').filter(Boolean);
+  return {
+    spaced: tokens.join(' '),
+    compact: tokens.join(''),
+    tokens,
+    stemmed: tokens.map(stemCzechBrandToken).join(' '),
+  };
+}
+
+function extractParentheticalAcronyms(raw?: string | null): string[] {
+  if (!raw) return [];
+  const matches = raw.matchAll(/\(([A-Za-z0-9]{2,10})\)/g);
+  const out: string[] = [];
+  for (const m of matches) {
+    if (m[1]) out.push(stripDiacriticsLower(m[1]));
+  }
+  return out;
+}
+
+function computeBrandInitialism(raw?: string | null): string | null {
+  const { tokens } = simplifySalesCompanyBrand(raw);
+  const sig = tokens.filter((t) => t.length >= 2);
+  if (sig.length < 3) return null;
+  return sig.map((t) => t[0]).join('');
+}
+
+export type MatchableClientLike = {
+  id: string;
+  name: string;
+  normalizedName: string;
+  tradingName?: string | null;
+  companyId?: string | null;
+  email?: string | null;
+  active?: boolean;
+};
+
+/**
+ * Matches a Google Sales Sheet client/company name against existing CRM Client records
+ * using ARES legal-suffix stripping, tradingName, parenthetical/initialism acronyms (e.g. NDM, DPO, ERUNI, SHF),
+ * Czech stem normalization (e.g. Vítkovická aréna <-> VÍTKOVICE ARÉNA, a.s.), and branch/campaign prefix extraction
+ * (e.g. "Hruška - Ludgeřovice" -> "Hruška", "LIDL - ODDELENI..." -> "Lidl Česká republika s.r.o.").
+ */
+export function findSmartMatchingClient<T extends MatchableClientLike>(
+  rawName: string,
+  candidates: Iterable<T>,
+  rawEmail?: string | null
+): T | null {
+  const activeList: T[] = [];
+  for (const c of candidates) {
+    if (c.active === false) continue;
+    if (c.normalizedName?.startsWith('[merged-')) continue;
+    activeList.push(c);
+  }
+  if (!activeList.length) return null;
+
+  const rankBest = (matches: T[]): T | null => {
+    if (!matches.length) return null;
+    if (matches.length === 1) return matches[0];
+    return [...matches].sort((a, b) => {
+      const scoreA = (a.companyId ? 100 : 0) + (a.tradingName ? 20 : 0) + (a.email ? 5 : 0);
+      const scoreB = (b.companyId ? 100 : 0) + (b.tradingName ? 20 : 0) + (b.email ? 5 : 0);
+      return scoreB - scoreA;
+    })[0];
+  };
+
+  const queryNormPlain = stripDiacriticsLower(normalizeClientName(rawName));
+  const queryBrand = simplifySalesCompanyBrand(rawName);
+  const cleanEmail = rawEmail?.trim().toLowerCase() || null;
+
+  // 1. Exact or diacritic-free normalizedName match
+  const tier1 = activeList.filter(
+    (c) =>
+      c.normalizedName === normalizeClientName(rawName) ||
+      stripDiacriticsLower(c.normalizedName) === queryNormPlain
+  );
+  if (tier1.length) return rankBest(tier1);
+
+  // 2. Simplified brand name / tradingName / Czech stem match
+  if (queryBrand.compact.length >= 3) {
+    const tier2 = activeList.filter((c) => {
+      const nameBrand = simplifySalesCompanyBrand(c.name);
+      const tradBrand = c.tradingName ? simplifySalesCompanyBrand(c.tradingName) : null;
+      if (nameBrand.compact === queryBrand.compact) return true;
+      if (tradBrand && tradBrand.compact === queryBrand.compact) return true;
+      if (queryBrand.tokens.length >= 2) {
+        if (nameBrand.stemmed && nameBrand.stemmed === queryBrand.stemmed) return true;
+        if (tradBrand?.stemmed && tradBrand.stemmed === queryBrand.stemmed) return true;
+      }
+      return false;
+    });
+    if (tier2.length) return rankBest(tier2);
+  }
+
+  // 3. Explicit acronym in tradingName/name (e.g. "(ERUNI)", "(SHF)") or >=3-letter initialism (e.g. "NDM", "DPO", "DPB")
+  if (queryBrand.tokens.length === 1 && queryBrand.compact.length >= 3 && queryBrand.compact.length <= 8) {
+    const tier3 = activeList.filter((c) => {
+      const parenAcronyms = [
+        ...extractParentheticalAcronyms(c.name),
+        ...extractParentheticalAcronyms(c.tradingName),
+      ];
+      if (parenAcronyms.includes(queryBrand.compact)) return true;
+      const initName = computeBrandInitialism(c.name);
+      const initTrad = computeBrandInitialism(c.tradingName);
+      if (initName === queryBrand.compact || initTrad === queryBrand.compact) {
+        return true;
+      }
+      return false;
+    });
+    if (tier3.length === 1 || (tier3.length > 1 && cleanEmail)) {
+      if (cleanEmail) {
+        const byEmail = tier3.filter((c) => c.email?.toLowerCase() === cleanEmail);
+        if (byEmail.length) return rankBest(byEmail);
+      }
+      return rankBest(tier3);
+    }
+  }
+
+  const matchByBrandPrefix = (brand: ReturnType<typeof simplifySalesCompanyBrand>): T | null => {
+    if (brand.compact.length < 5) return null;
+    const prefixMatches = activeList.filter((c) => {
+      const nameBrand = simplifySalesCompanyBrand(c.name);
+      const tradBrand = c.tradingName ? simplifySalesCompanyBrand(c.tradingName) : null;
+      if (nameBrand.spaced.startsWith(`${brand.spaced} `) || tradBrand?.spaced.startsWith(`${brand.spaced} `)) {
+        return true;
+      }
+      if (
+        nameBrand.compact.startsWith(brand.compact) &&
+        (c.email?.toLowerCase().includes(`@${brand.compact}.`) || (tradBrand && tradBrand.compact.startsWith(brand.compact)))
+      ) {
+        return true;
+      }
+      // Multi-word subset inside official venue/centre name (e.g. "nova karolina" -> "Forum Nová Karolina", "ski bila" -> "Ski areál Bílá")
+      if (
+        brand.tokens.length >= 2 &&
+        brand.tokens.every((tk) => tk.length >= 3 && (nameBrand.tokens.includes(tk) || tradBrand?.tokens.includes(tk)))
+      ) {
+        return true;
+      }
+      return false;
+    });
+    const distinctIcos = new Set(prefixMatches.map((m) => m.companyId).filter(Boolean));
+    if (distinctIcos.size > 1) return null;
+    return rankBest(prefixMatches);
+  };
+
+  // 4. Branch / campaign suffix separator (e.g. "Hruška - Ludgeřovice", "RT Torax - Nalepky", "LIDL - ODDELENI...")
+  const dashSplit = rawName.split(/\s+[-–/]\s*|\s*[-–]\s+/);
+  if (dashSplit.length >= 2) {
+    const basePart = dashSplit[0].trim();
+    const baseBrand = simplifySalesCompanyBrand(basePart);
+    if (baseBrand.compact.length >= 4) {
+      const exactPrefixMatch = activeList.filter((c) => {
+        const nb = simplifySalesCompanyBrand(c.name);
+        const tb = c.tradingName ? simplifySalesCompanyBrand(c.tradingName) : null;
+        return (
+          stripDiacriticsLower(c.normalizedName) === stripDiacriticsLower(basePart) ||
+          nb.compact === baseBrand.compact ||
+          tb?.compact === baseBrand.compact
+        );
+      });
+      if (exactPrefixMatch.length) return rankBest(exactPrefixMatch);
+
+      const fuzzyPrefix = matchByBrandPrefix(baseBrand);
+      if (fuzzyPrefix) return fuzzyPrefix;
+    }
+  }
+
+  // 5. Distinctive brand prefix (e.g. "CANIS" -> "CANIS SAFETY a.s.", "BoREALITY" -> "BO! reality a finance s.r.o.", "veolia" -> "Veolia Energie ČR, a.s.")
+  return matchByBrandPrefix(queryBrand);
 }
 
 export function resolveCrmIndustryPricingSegment(industry?: string | null): ClientPricingSegment {
@@ -1249,8 +1449,11 @@ export async function syncGoogleSalesToCrm(
     }
   }
 
-  const findClientByNorm = async (norm: string) => {
-    if (canBatchPreload) return clientsByNorm.get(norm) || null;
+  const findClientSmart = async (rawName: string, rawEmail?: string | null) => {
+    const norm = normalizeClientName(rawName);
+    if (canBatchPreload) {
+      return findSmartMatchingClient(rawName, clientsByNorm.values(), rawEmail);
+    }
     return await client.client.findFirst({ where: { organizationId, normalizedName: norm } });
   };
 
@@ -1262,11 +1465,13 @@ export async function syncGoogleSalesToCrm(
   ) => {
     if (canBatchPreload) {
       const list = contactsByClientId.get(clientId) || [];
+      const fNorm = stripDiacriticsLower(firstName);
+      const lNorm = stripDiacriticsLower(lastName);
       return (
         list.find(
           (ct) =>
             (email && ct.email?.toLowerCase() === email.toLowerCase()) ||
-            (ct.firstName === firstName && ct.lastName === lastName)
+            (stripDiacriticsLower(ct.firstName) === fNorm && stripDiacriticsLower(ct.lastName) === lNorm)
         ) || null
       );
     }
@@ -1382,24 +1587,30 @@ export async function syncGoogleSalesToCrm(
   const syncedOrders: SyncGoogleSalesResult['orders'] = [];
   const matchedOrderIds = new Set<string>();
 
-  // 1. Sync CRM sheet companies first (grouped by normalizedName so multi-row companies produce one deterministic CRM block)
+  // 1. Sync CRM sheet companies first (grouped by resolved canonical client so multi-row or legal-name variants produce one CRM block)
   const crmBySalesperson: Record<string, number> = {};
   const canUpdateClients = typeof (client.client as { update?: unknown }).update === 'function';
   const crmGroups = new Map<string, ParsedGoogleSalesCrmRow[]>();
 
   for (const crmRow of crmRows) {
     crmBySalesperson[crmRow.salespersonCode] = (crmBySalesperson[crmRow.salespersonCode] || 0) + 1;
-    const norm = normalizeClientName(crmRow.companyName);
-    const group = crmGroups.get(norm) || [];
+    const matchedExisting = canBatchPreload
+      ? findSmartMatchingClient(crmRow.companyName, clientsByNorm.values(), crmRow.email)
+      : null;
+    const groupKey = matchedExisting
+      ? `id:${matchedExisting.id}`
+      : `brand:${simplifySalesCompanyBrand(crmRow.companyName).compact || normalizeClientName(crmRow.companyName)}`;
+    const group = crmGroups.get(groupKey) || [];
     group.push(crmRow);
-    crmGroups.set(norm, group);
+    crmGroups.set(groupKey, group);
   }
 
-  for (const [normClient, groupRows] of crmGroups.entries()) {
+  for (const [, groupRows] of crmGroups.entries()) {
     const primaryCrmRow = groupRows[0];
+    const normClient = normalizeClientName(primaryCrmRow.companyName);
     const assignedUserId = resolveUserId(primaryCrmRow.salespersonCode, primaryCrmRow.salespersonName);
 
-    let clientRow = await findClientByNorm(normClient);
+    let clientRow = await findClientSmart(primaryCrmRow.companyName, primaryCrmRow.email);
 
     const primaryContactDetails = parseContactDetails(
       primaryCrmRow.contactPerson,
@@ -1407,8 +1618,11 @@ export async function syncGoogleSalesToCrm(
     );
     const effectiveEmail = primaryCrmRow.email || primaryContactDetails.email || null;
     const effectivePhone = primaryCrmRow.phone || primaryContactDetails.phone || null;
+    const hasRealContactName =
+      Boolean(primaryCrmRow.contactPerson?.trim()) ||
+      (primaryContactDetails.firstName !== 'Obchodní' && primaryContactDetails.lastName !== 'Kontakt');
 
-    // Combine intelligence lines if multiple rows share the same company name
+    // Combine intelligence lines if multiple rows share the same company
     const combinedNoteBody = groupRows
       .map((r) =>
         buildCrmSheetIntelligenceBlock(r)
@@ -1425,11 +1639,11 @@ export async function syncGoogleSalesToCrm(
           organizationId,
           name: primaryCrmRow.companyName,
           normalizedName: normClient,
-          contactPerson:
-            primaryCrmRow.contactPerson ||
-            (effectiveEmail || effectivePhone
-              ? `${primaryContactDetails.firstName} ${primaryContactDetails.lastName}`
-              : null),
+          contactPerson: primaryCrmRow.contactPerson
+            ? primaryCrmRow.contactPerson
+            : hasRealContactName && (effectiveEmail || effectivePhone)
+            ? `${primaryContactDetails.firstName} ${primaryContactDetails.lastName}`
+            : null,
           email: effectiveEmail,
           phone: effectivePhone,
           assignedUserId: assignedUserId || undefined,
@@ -1440,7 +1654,7 @@ export async function syncGoogleSalesToCrm(
           note: crmNoteBlock,
         },
       });
-      if (canBatchPreload) clientsByNorm.set(normClient, clientRow);
+      if (canBatchPreload) clientsByNorm.set(clientRow.normalizedName, clientRow);
       createdClientsCount++;
     } else if (canUpdateClients) {
       const currentClient = clientRow;
@@ -1477,7 +1691,7 @@ export async function syncGoogleSalesToCrm(
             note: mergedNote,
           },
         });
-        if (canBatchPreload) clientsByNorm.set(normClient, clientRow);
+        if (canBatchPreload) clientsByNorm.set(clientRow.normalizedName, clientRow);
         updatedCrmClientsCount++;
       }
     }
@@ -1548,22 +1762,25 @@ export async function syncGoogleSalesToCrm(
     const assignedUserId = resolveUserId(task.salespersonCode, task.salespersonName);
     const normClient = normalizeClientName(task.clientName);
 
-    let clientRow = await findClientByNorm(normClient);
-
     const fallbackNotesForContact = [task.actionNote, task.internalSheetNote].filter(Boolean).join(' ');
     const contactDetails = parseContactDetails(task.contactPerson, task.contactDetail, fallbackNotesForContact);
 
+    let clientRow = await findClientSmart(task.clientName, contactDetails.email);
+
     if (!clientRow) {
+      const hasRealPerson =
+        Boolean(task.contactPerson?.trim()) ||
+        (contactDetails.firstName !== 'Obchodní' && contactDetails.lastName !== 'Kontakt');
       clientRow = await client.client.create({
         data: {
           organizationId,
           name: task.clientName,
           normalizedName: normClient,
-          contactPerson:
-            task.contactPerson ||
-            (contactDetails.email || contactDetails.phone
-              ? `${contactDetails.firstName} ${contactDetails.lastName}`
-              : undefined),
+          contactPerson: task.contactPerson
+            ? task.contactPerson
+            : hasRealPerson && (contactDetails.email || contactDetails.phone)
+            ? `${contactDetails.firstName} ${contactDetails.lastName}`
+            : undefined,
           email: contactDetails.email || null,
           phone: contactDetails.phone || null,
           assignedUserId: assignedUserId || undefined,
@@ -1573,7 +1790,7 @@ export async function syncGoogleSalesToCrm(
           pricingSegment: 'COMMERCIAL',
         },
       });
-      if (canBatchPreload) clientsByNorm.set(normClient, clientRow);
+      if (canBatchPreload) clientsByNorm.set(clientRow.normalizedName, clientRow);
       createdClientsCount++;
     }
 
@@ -1633,6 +1850,7 @@ export async function syncGoogleSalesToCrm(
       source: 'GOOGLE_SHEETS_SALES',
       sheetSource: task.sheetSource || 'ORDERS',
       sheetRow: task.sheetRowIndex,
+      sheetClientName: task.clientName,
       period: task.period,
       salespersonCode: task.salespersonCode,
       salespersonName: task.salespersonName,
@@ -1729,14 +1947,21 @@ export async function syncGoogleSalesToCrm(
         prevMeta = {};
       }
 
+      const desiredAssignedUserId =
+        task.salespersonCode !== 'OBCHOD'
+          ? assignedUserId
+          : assignedUserId || existingOrder.assignedUserId || null;
+
       const isUnchanged =
         existingOrder.clientOrderCode === task.sheetKey &&
+        existingOrder.clientId === clientRow.id &&
         existingOrder.status === task.computedStatus &&
         existingOrder.projectType === task.projectType &&
         existingOrder.title === orderTitle &&
         existingOrder.note === orderNote &&
-        existingOrder.assignedUserId === (assignedUserId || existingOrder.assignedUserId) &&
+        (existingOrder.assignedUserId || null) === (desiredAssignedUserId || null) &&
         prevMeta.salespersonCode === metadata.salespersonCode &&
+        prevMeta.sheetClientName === metadata.sheetClientName &&
         prevMeta.sheetSource === metadata.sheetSource &&
         prevMeta.carrierTypeLabel === metadata.carrierTypeLabel &&
         prevMeta.nextActionDate === metadata.nextActionDate &&
@@ -1769,12 +1994,13 @@ export async function syncGoogleSalesToCrm(
           where: { id: existingOrder.id },
           data: {
             clientOrderCode: task.sheetKey,
+            clientId: clientRow.id,
             title: orderTitle,
             projectType: task.projectType,
             status: task.computedStatus,
             dateFrom: task.dateFrom || undefined,
             dateTo: task.dateTo || undefined,
-            assignedUserId: assignedUserId || existingOrder.assignedUserId || undefined,
+            assignedUserId: desiredAssignedUserId,
             contactId: contactRow?.id || existingOrder.contactId || undefined,
             note: orderNote,
             internalNote: JSON.stringify(metadata),
@@ -2397,6 +2623,13 @@ export async function getGoogleSalesSheetSummary(
     const clientHref = o.clientId ? `/clients/${encodeURIComponent(o.clientId)}` : '/clients';
     const href = matchedOfferId ? `/offers/${encodeURIComponent(matchedOfferId)}` : clientHref;
 
+    const sheetClientName =
+      typeof meta.sheetClientName === 'string' && meta.sheetClientName.trim()
+        ? meta.sheetClientName.trim()
+        : null;
+    const displayClientName =
+      sheetClientName && /[-–/]/.test(sheetClientName) ? sheetClientName : clientNameRaw || sheetClientName || 'Klient';
+
     bySalesperson[spCode].activeOrders.push({
       id: o.id,
       orderNumber: o.orderNumber,
@@ -2407,7 +2640,7 @@ export async function getGoogleSalesSheetSummary(
       offerId: matchedOfferId,
       href,
       clientHref,
-      clientName: clientNameRaw || 'Klient',
+      clientName: displayClientName,
       carrierTypeLabel,
       rawCarrier,
       period,
