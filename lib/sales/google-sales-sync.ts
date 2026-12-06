@@ -1,8 +1,20 @@
 import ExcelJS from 'exceljs';
 import { prisma } from '@/lib/db';
-import { CrmOrderStatus, CrmProjectType, Prisma } from '@prisma/client';
+import {
+  ClientPricingSegment,
+  ClientStatus,
+  CrmOrderStatus,
+  CrmProjectType,
+  CrmTaskType,
+  Prisma,
+} from '@prisma/client';
 import { normalizeClientName, nextCrmOrderNumber } from '@/lib/crm/domain';
-import { isSeePointOrganization, parseCsvRows, unwrapExcelValueToString } from '@/lib/work/google-sheets-sync';
+import {
+  extractExcelCellHyperlink,
+  isSeePointOrganization,
+  parseCsvRows,
+  unwrapExcelValueToString,
+} from '@/lib/work/google-sheets-sync';
 
 export const DEFAULT_GOOGLE_SALES_SHEET_URL =
   process.env.GOOGLE_SALES_SHEET_URL ||
@@ -12,9 +24,20 @@ export const DEFAULT_GOOGLE_SALES_SHEET_CSV_URL =
   process.env.GOOGLE_SALES_SHEET_CSV_URL ||
   'https://docs.google.com/spreadsheets/d/1AdXE894895FfDlkhvp_HMs31x1Te2ZAeZbjZZW9DEKo/export?format=csv&gid=311603038';
 
+/**
+ * Converts any Google Sheets URL (/edit, /export?format=csv&gid=..., etc.) to a full-workbook
+ * XLSX export URL WITHOUT `gid=...` so that ALL worksheets (`ZAKÁZKY`, `LEADY - Potenciální zakázky`, `CRM`)
+ * are downloaded together in a single request.
+ */
 export function toGoogleSalesSheetsXlsxUrl(url: string): string | null {
   if (!/docs\.google\.com\/spreadsheets/i.test(url)) return null;
-  if (/format=csv/i.test(url)) return url.replace(/format=csv/gi, 'format=xlsx');
+  const docIdMatch = url.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/i);
+  if (docIdMatch?.[1]) {
+    return `https://docs.google.com/spreadsheets/d/${docIdMatch[1]}/export?format=xlsx`;
+  }
+  if (/format=csv/i.test(url)) {
+    return url.replace(/format=csv/gi, 'format=xlsx').replace(/([?&])gid=\d+&?/gi, '$1').replace(/[?&]$/, '');
+  }
   if (/format=xlsx/i.test(url)) return url;
   if (/\/edit/i.test(url)) {
     return url.replace(/\/edit.*$/i, '/export?format=xlsx');
@@ -91,6 +114,7 @@ export const KNOWN_SALESPEOPLE: Record<string, { code: string; displayCode: stri
   silva: { code: 'S', displayCode: 'S', name: 'Silva', email: 'silva@seepoint.cz' },
   silvie: { code: 'S', displayCode: 'S', name: 'Silva', email: 'silva@seepoint.cz' },
   lv: { code: 'LV', displayCode: 'LV', name: 'Lenka Valíčková', email: 'lenka.valickova@seepoint.cz' },
+  podpora: { code: 'PODPORA', displayCode: 'PODPORA', name: 'Zákaznická podpora' },
 };
 
 export function resolveCanonicalSalesperson(raw?: string | null): {
@@ -115,45 +139,119 @@ export function resolveCanonicalSalesperson(raw?: string | null): {
   return { code: raw.trim().toUpperCase(), displayCode: raw.trim().toUpperCase(), name: raw.trim() };
 }
 
+function resolveSingleSalesProjectType(rawToken: string): {
+  projectType: CrmProjectType;
+  label: string;
+  shortName: string;
+} {
+  const clean = rawToken.trim().toUpperCase();
+  if (clean === 'CP' || clean.includes('POSTER') || clean.includes('CITTY')) {
+    return { projectType: 'CITY_POSTER', label: 'City Poster (CP)', shortName: 'City Poster' };
+  }
+  if (clean === 'PL' || clean.includes('LAVIČ') || clean.includes('LAVIC') || clean.includes('BENCH')) {
+    return { projectType: 'BENCH', label: 'Promo Lavička (PL)', shortName: 'Promo Lavička' };
+  }
+  if (clean === 'T' || clean === 'TOWER') {
+    return { projectType: 'TOWER', label: 'Tower (T)', shortName: 'Tower' };
+  }
+  if (clean === 'MT' || clean.includes('MINITOWER')) {
+    return { projectType: 'TOWER', label: 'MiniTower (MT)', shortName: 'MiniTower' };
+  }
+  if (clean === 'PH' || clean.includes('HORIZONT')) {
+    return { projectType: 'HORIZON', label: 'Promohorizont (PH)', shortName: 'Promohorizont' };
+  }
+  if (clean === 'CLV' || clean.includes('LIGHT') || clean.includes('VITR')) {
+    return { projectType: 'CLV', label: 'Citylight (CLV)', shortName: 'Citylight' };
+  }
+  if (clean === 'NAV' || clean.includes('NAVIGAC')) {
+    return { projectType: 'NAVIGATION', label: 'Navigace (Nav)', shortName: 'Navigace' };
+  }
+  if (clean === 'CG' || clean.includes('GALLERY') || clean.includes('GALERIE')) {
+    return { projectType: 'CITY_GALLERY', label: 'Výstavní projekt (CG)', shortName: 'City Gallery' };
+  }
+  if (clean === 'BILLBOARD' || clean === 'BB') {
+    return { projectType: 'OTHER', label: 'Billboard', shortName: 'Billboard' };
+  }
+  if (clean === 'PLACHTA' || clean === 'BANNER') {
+    return { projectType: 'OTHER', label: 'Plachta', shortName: 'Plachta' };
+  }
+  if (clean === 'NÁLEPKY' || clean === 'NALEPKY') {
+    return { projectType: 'OTHER', label: 'Nálepky', shortName: 'Nálepky' };
+  }
+  if (clean.includes('TISK') && clean.includes('LEPEN')) {
+    return { projectType: 'OTHER', label: 'Tisk / Lepení', shortName: 'Tisk / Lepení' };
+  }
+  return { projectType: 'OTHER', label: rawToken.trim(), shortName: rawToken.trim() };
+}
+
 /**
- * Maps shorthand carrier / campaign types to Prisma CrmProjectType and descriptive labels:
- * CP: City Poster (Cittyposter)
- * PL: Promo Lavička (promolavička)
- * T: Tower
- * MT: MiniTower (minitower)
- * PH: Promohorizont (horizont)
- * CLV: City Light (city light)
+ * Maps shorthand carrier / campaign types (including multi-carrier combinations like "PL, CP", "CP, PL, T")
+ * to Prisma CrmProjectType and descriptive labels.
  */
 export function resolveSalesProjectType(raw?: string | null): { projectType: CrmProjectType; label: string } {
   if (!raw || !raw.trim()) {
     return { projectType: 'OTHER', label: 'Ostatní media' };
   }
-  const clean = raw.trim().toUpperCase();
-  if (clean === 'CP' || clean.includes('POSTER') || clean.includes('CITTY')) {
-    return { projectType: 'CITY_POSTER', label: 'City Poster (CP)' };
+  const trimmed = raw.trim();
+  if (/[,+;]/.test(trimmed)) {
+    const parts = trimmed
+      .split(/[,+;]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      const resolved = parts.map((p) => resolveSingleSalesProjectType(p));
+      const distinctTypes = new Set(resolved.map((r) => r.projectType));
+      const shortNames = Array.from(new Set(resolved.map((r) => r.shortName)));
+      const codeList = parts.map((p) => p.toUpperCase()).join(', ');
+      return {
+        projectType: distinctTypes.size === 1 ? resolved[0].projectType : 'COMBINED',
+        label: `${shortNames.join(' + ')} (${codeList})`,
+      };
+    }
   }
-  if (clean === 'PL' || clean.includes('LAVIČ') || clean.includes('LAVIC') || clean.includes('BENCH')) {
-    return { projectType: 'BENCH', label: 'Promo Lavička (PL)' };
+  const single = resolveSingleSalesProjectType(trimmed);
+  return { projectType: single.projectType, label: single.label };
+}
+
+const CZECH_MONTH_NAMES = [
+  'leden',
+  'únor',
+  'březen',
+  'duben',
+  'květen',
+  'červen',
+  'červenec',
+  'srpen',
+  'září',
+  'říjen',
+  'listopad',
+  'prosinec',
+];
+
+/**
+ * Formats period cells where Google Sheets exports Month/Year dates as 1st of month (e.g. "1.11.2026" -> "listopad 2026"),
+ * while leaving free-text periods (e.g. "leden 2026", "jaro 2026") untouched.
+ */
+export function formatSalesPeriodLabel(rawPeriod?: string | null): string {
+  if (!rawPeriod || !rawPeriod.trim()) return '';
+  const clean = rawPeriod.trim();
+  const czFirstDayMatch = clean.match(/^1\.(\d{1,2})\.(\d{4})$/);
+  if (czFirstDayMatch) {
+    const monthIdx = Number.parseInt(czFirstDayMatch[1], 10) - 1;
+    const year = czFirstDayMatch[2];
+    if (monthIdx >= 0 && monthIdx < 12) {
+      return `${CZECH_MONTH_NAMES[monthIdx]} ${year}`;
+    }
   }
-  if (clean === 'T' || clean === 'TOWER') {
-    return { projectType: 'TOWER', label: 'Tower (T)' };
+  const isoFirstDayMatch = clean.match(/^(\d{4})-(\d{2})-01$/);
+  if (isoFirstDayMatch) {
+    const year = isoFirstDayMatch[1];
+    const monthIdx = Number.parseInt(isoFirstDayMatch[2], 10) - 1;
+    if (monthIdx >= 0 && monthIdx < 12) {
+      return `${CZECH_MONTH_NAMES[monthIdx]} ${year}`;
+    }
   }
-  if (clean === 'MT' || clean.includes('MINITOWER')) {
-    return { projectType: 'TOWER', label: 'MiniTower (MT)' };
-  }
-  if (clean === 'PH' || clean.includes('HORIZONT')) {
-    return { projectType: 'HORIZON', label: 'Promohorizont (PH)' };
-  }
-  if (clean === 'CLV' || clean.includes('LIGHT') || clean.includes('VITR')) {
-    return { projectType: 'CLV', label: 'Citylight (CLV)' };
-  }
-  if (clean === 'NAV' || clean.includes('NAVIGAC')) {
-    return { projectType: 'NAVIGATION', label: 'Navigace (Nav)' };
-  }
-  if (clean === 'CG' || clean.includes('GALLERY') || clean.includes('GALERIE')) {
-    return { projectType: 'CITY_GALLERY', label: 'Výstavní projekt (CG)' };
-  }
-  return { projectType: 'OTHER', label: raw.trim() };
+  return clean;
 }
 
 export function parseBooleanCell(val: unknown): boolean {
@@ -167,18 +265,20 @@ export function parseCzechDateShortOrFull(str: string, defaultYear = 2026): Date
   if (!str || !str.trim()) return null;
   const clean = str.trim().replace(/\s+/g, '');
 
-  // ISO string check
-  if (/^\d{4}-\d{2}-\d{2}/.test(clean)) {
-    const d = new Date(clean);
+  // ISO string check (strict YYYY-MM-DD)
+  const isoMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    const d = new Date(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}T00:00:00.000Z`);
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
   // Format: d.m.yyyy e.g. 1.12.2026 or 17.11.2026
-  const fullMatch = clean.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  const fullMatch = clean.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})\.?$/);
   if (fullMatch) {
     const day = Number.parseInt(fullMatch[1], 10);
     const month = Number.parseInt(fullMatch[2], 10) - 1;
     const year = Number.parseInt(fullMatch[3], 10);
+    if (month < 0 || month > 11 || day < 1 || day > 31) return null;
     const d = new Date(Date.UTC(year, month, day, 0, 0, 0));
     return Number.isNaN(d.getTime()) ? null : d;
   }
@@ -188,6 +288,7 @@ export function parseCzechDateShortOrFull(str: string, defaultYear = 2026): Date
   if (shortMatch) {
     const day = Number.parseInt(shortMatch[1], 10);
     const month = Number.parseInt(shortMatch[2], 10) - 1;
+    if (month < 0 || month > 11 || day < 1 || day > 31) return null;
     const d = new Date(Date.UTC(defaultYear, month, day, 0, 0, 0));
     return Number.isNaN(d.getTime()) ? null : d;
   }
@@ -229,7 +330,11 @@ export function parseCampaignDates(
   return { dateFrom: dFrom, dateTo: dTo };
 }
 
-export function parseContactDetails(rawContactPerson?: string | null, rawContactDetail?: string | null): {
+export function parseContactDetails(
+  rawContactPerson?: string | null,
+  rawContactDetail?: string | null,
+  fallbackNotes?: string | null
+): {
   firstName: string;
   lastName: string;
   email: string | null;
@@ -237,17 +342,21 @@ export function parseContactDetails(rawContactPerson?: string | null, rawContact
 } {
   const personStr = (rawContactPerson || '').trim();
   const detailStr = (rawContactDetail || '').trim();
+  const fallbackStr = (fallbackNotes || '').trim();
 
   let email: string | null = null;
   let phone: string | null = null;
 
   const combined = `${personStr} ${detailStr}`.trim();
-  const emailMatch = combined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  const emailMatch =
+    combined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/) ||
+    fallbackStr.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
   if (emailMatch) {
     email = emailMatch[0].trim().toLowerCase();
   }
 
-  const phoneMatch = combined.match(/(?:\+?[0-9]{1,4}[\s-]*)?(?:[0-9]{3}[\s-]*[0-9]{3}[\s-]*[0-9]{3})/);
+  const phoneRegex = /(?:\+?[0-9]{1,4}[\s-]*)?(?:[0-9]{3}[\s-]*[0-9]{3}[\s-]*[0-9]{3,4})/;
+  const phoneMatch = combined.match(phoneRegex);
   if (phoneMatch) {
     phone = phoneMatch[0].trim();
   }
@@ -255,13 +364,16 @@ export function parseContactDetails(rawContactPerson?: string | null, rawContact
   // Split personStr into first and last name
   let cleanName = personStr
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '')
-    .replace(/(?:\+?[0-9]{1,4}[\s-]*)?(?:[0-9]{3}[\s-]*[0-9]{3}[\s-]*[0-9]{3})/g, '')
+    .replace(phoneRegex, '')
+    .replace(/\b(?:e-?mail|mobil|tel\.?)\s*:/gi, '')
     .trim();
 
   if (!cleanName && detailStr) {
     cleanName = detailStr
       .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '')
-      .replace(/(?:\+?[0-9]{1,4}[\s-]*)?(?:[0-9]{3}[\s-]*[0-9]{3}[\s-]*[0-9]{3})/g, '')
+      .replace(phoneRegex, '')
+      .replace(/\b(?:e-?mail|mobil|tel\.?)\s*:/gi, '')
+      .replace(/[,;|/]+/g, ' ')
       .trim();
   }
 
@@ -272,14 +384,21 @@ export function parseContactDetails(rawContactPerson?: string | null, rawContact
   return { firstName, lastName, email, phone };
 }
 
+export type SalesSheetSource = 'ORDERS' | 'LEADS';
+
 export type ParsedGoogleSalesRow = {
   sheetRowIndex: number;
+  sheetSource?: SalesSheetSource;
   period: string;
   salespersonCode: string;
   salespersonName: string;
   clientName: string;
   contactPerson: string | null;
   contactDetail: string | null;
+  nextActionRaw?: string | null;
+  nextActionDate?: Date | null;
+  actionNote?: string | null;
+  internalSheetNote?: string | null;
   carrierTypeRaw: string;
   carrierTypeLabel: string;
   projectType: CrmProjectType;
@@ -307,18 +426,113 @@ export type ParsedGoogleSalesRow = {
   sheetKey: string;
 };
 
+export type ParsedGoogleSalesCrmRow = {
+  sheetRowIndex: number;
+  salespersonCode: string;
+  salespersonName: string;
+  companyName: string;
+  industry: string | null;
+  pricingSegment: ClientPricingSegment;
+  clientStatus: ClientStatus;
+  contactPerson: string | null;
+  phone: string | null;
+  email: string | null;
+  eventTiming: string | null;
+  outreachTiming: string | null;
+  clientInfo: string | null;
+  lastBudgetCzk: number | null;
+  lastBudgetRaw: string | null;
+  orderOrLink: string | null;
+  statusRaw: string | null;
+  doneNote: string | null;
+  findingsNote: string | null;
+  nextStep: string | null;
+};
+
 export function isPlaceholderSalesClientName(raw?: string | null): boolean {
   if (!raw) return true;
-  const clean = raw.trim().toLowerCase();
+  const clean = raw.replace(/\s+/g, ' ').trim().toLowerCase();
   if (!clean) return true;
-  return clean === 'doplnit' || clean === 'doplnit...' || /^[\s?.-]+$/.test(clean);
+  return (
+    clean === 'doplnit' ||
+    clean === 'doplnit...' ||
+    /^doplnit\b/i.test(clean) ||
+    /^[\s?.-]+$/.test(clean)
+  );
+}
+
+export function resolveCrmIndustryPricingSegment(industry?: string | null): ClientPricingSegment {
+  if (!industry || !industry.trim()) return 'COMMERCIAL';
+  const clean = industry.trim().toLowerCase();
+  if (/divadl|kultur|sport|hudb|koncert|festival|galeri|muze/i.test(clean)) {
+    return 'CULTURE_SPORT';
+  }
+  if (/nezisk|nadac|charit|spolek|obec|měst|mest|kraj|veřej|verej|škol|skol|univerzit/i.test(clean)) {
+    return 'PUBLIC_NONPROFIT';
+  }
+  return 'COMMERCIAL';
+}
+
+export function resolveCrmRowClientStatus(rawStatus?: string | null): ClientStatus {
+  if (!rawStatus || !rawStatus.trim()) return 'ACTIVE';
+  const clean = rawStatus.trim().toLowerCase();
+  if (/osloven|lead|potenci|poptáv|poptav|nový|novy/i.test(clean)) {
+    return 'LEAD';
+  }
+  if (/neaktiv|býval|byval|ukonč|ukonc/i.test(clean)) {
+    return 'INACTIVE';
+  }
+  return 'ACTIVE';
+}
+
+const CRM_SHEET_NOTE_START = '--- [Google Tabulka CRM] ---';
+const CRM_SHEET_NOTE_END = '--- [/Google Tabulka CRM] ---';
+
+export function buildCrmSheetIntelligenceBlock(row: ParsedGoogleSalesCrmRow): string {
+  const lines: string[] = [CRM_SHEET_NOTE_START];
+  lines.push(`Obchodník: ${row.salespersonName} (${row.salespersonCode})`);
+  const metaParts: string[] = [];
+  if (row.industry) metaParts.push(`Odvětví: ${row.industry}`);
+  if (row.statusRaw) metaParts.push(`Stav v tabulce: ${row.statusRaw}`);
+  if (metaParts.length) lines.push(metaParts.join(' · '));
+  if (row.clientInfo) lines.push(`Ujednání / informace: ${row.clientInfo}`);
+  if (row.lastBudgetCzk !== null) {
+    lines.push(`Poslední budget / ceny: ${row.lastBudgetCzk.toLocaleString('cs-CZ')} Kč`);
+  } else if (row.lastBudgetRaw) {
+    lines.push(`Poslední budget / ceny: ${row.lastBudgetRaw}`);
+  }
+  const timingParts: string[] = [];
+  if (row.eventTiming) timingParts.push(`Termíny akcí: ${row.eventTiming}`);
+  if (row.outreachTiming) timingParts.push(`Termín oslovení: ${row.outreachTiming}`);
+  if (timingParts.length) lines.push(timingParts.join(' · '));
+  if (row.orderOrLink) lines.push(`Objednávka / odkaz: ${row.orderOrLink}`);
+  if (row.doneNote) lines.push(`Uděláno: ${row.doneNote}`);
+  if (row.findingsNote) lines.push(`Zjištěno: ${row.findingsNote}`);
+  if (row.nextStep) lines.push(`Další krok: ${row.nextStep}`);
+  lines.push(CRM_SHEET_NOTE_END);
+  return lines.join('\n');
+}
+
+export function mergeClientNoteWithCrmSheetBlock(existingNote: string | null | undefined, block: string): string {
+  const current = (existingNote || '').trim();
+  if (!current) return block;
+  const startIdx = current.indexOf(CRM_SHEET_NOTE_START);
+  const endIdx = current.indexOf(CRM_SHEET_NOTE_END);
+  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+    const before = current.slice(0, startIdx).trim();
+    const after = current.slice(endIdx + CRM_SHEET_NOTE_END.length).trim();
+    return [before, block, after].filter(Boolean).join('\n\n');
+  }
+  return `${current}\n\n${block}`;
 }
 
 export function parseGoogleSalesSheetRows(
   rows: Array<{ rowNumber: number; cells: string[] }>,
-  defaultYear = 2026
+  defaultYear = 2026,
+  options?: { sheetSource?: SalesSheetSource }
 ): ParsedGoogleSalesRow[] {
   if (!rows.length) return [];
+  const sheetSource: SalesSheetSource = options?.sheetSource || 'ORDERS';
 
   const headerIdx = rows.findIndex(
     (r) =>
@@ -327,66 +541,186 @@ export function parseGoogleSalesSheetRows(
   );
 
   if (headerIdx === -1) {
-    throw new Error('Hlavička tabulky zakázek obchodníků nebyla nalezena (očekávány sloupce OBCHODNÍK / KLIENT / TYP ZAKÁZKY).');
+    throw new Error(
+      'Hlavička tabulky zakázek obchodníků nebyla nalezena (očekávány sloupce OBCHODNÍK / KLIENT / TYP ZAKÁZKY).'
+    );
   }
 
-  const header = rows[headerIdx].cells.map((c) => c.toLowerCase().trim());
+  const header = rows[headerIdx].cells.map((c) => c.replace(/\s+/g, ' ').toLowerCase().trim());
+
+  const exactKlientIdx = header.findIndex((h) => h === 'klient');
+  const fallbackKlientIdx = header.findIndex(
+    (h) =>
+      h.includes('klient') &&
+      !h.includes('gg') &&
+      !h.includes('ftd') &&
+      !h.includes('fakt') &&
+      !h.includes('grafik')
+  );
+
+  const druhaPoznamkaIdx = header.findIndex(
+    (h) =>
+      h.includes('ppoznámka') ||
+      h.includes('ppoznamka') ||
+      h.includes('poznámka 2') ||
+      h.includes('poznamka 2')
+  );
+
+  const poznamkaIdx = header.findIndex(
+    (h, idx) =>
+      idx !== druhaPoznamkaIdx &&
+      (h === 'poznamka' ||
+        h === 'poznámka' ||
+        h.includes('poznamka /') ||
+        h.includes('poznámka /') ||
+        h.startsWith('poznamka') ||
+        h.startsWith('poznámka'))
+  );
+
   const colIdx = {
     obdobi: header.findIndex((h) => h.includes('obdob')),
     obchodnik: header.findIndex((h) => h.includes('obchodn')),
-    hotovaZakazka: header.findIndex((h) => h.includes('hotová zakázka') || h.includes('hotova zakazka') || h.includes('hotová')),
-    klient: header.findIndex((h) => h === 'klient' || h.includes('klient')),
+    dalsiAkcniKrokTermin: header.findIndex(
+      (h) =>
+        h.includes('další akční krok') ||
+        h.includes('dalsi akcni krok') ||
+        h.includes('akční krok') ||
+        h.includes('akcni krok')
+    ),
+    hotovaZakazka: header.findIndex(
+      (h) => h.includes('hotová zakázka') || h.includes('hotova zakazka') || h.includes('hotová') || h.includes('hotova')
+    ),
+    klient: exactKlientIdx !== -1 ? exactKlientIdx : fallbackKlientIdx,
+    poznamka: poznamkaIdx,
+    druhaPoznamka: druhaPoznamkaIdx,
     kontaktOsoba: header.findIndex((h) => h.includes('kontaktní osoba') || h.includes('kontaktni osoba')),
     kontaktDetail: header.findIndex((h) => h.includes('kontakt na osobu')),
     typZakazky: header.findIndex((h) => h.includes('typ zakázky') || h.includes('typ zakazky')),
-    potvrzena: header.findIndex((h) => h.includes('potvrzená kampaň') || h.includes('potvrzena kampan') || h.includes('potvrzen')),
-    nabidka: header.findIndex((h) => h === 'nabídka' || h === 'nabidka' || h.includes('nabídk') || h.includes('nabidk')),
-    objednavka: header.findIndex((h) => h.includes('objednávk') || h.includes('objednavk')),
-    terminOd: header.findIndex((h) => h.includes('termín kampaně od') || h.includes('termin kampane od') || h.includes('termín od')),
-    terminDo: header.findIndex((h) => h.includes('termín kampaně do') || h.includes('termin kampane do') || h.includes('termín do')),
-    planPrace: header.findIndex((h) => h.includes('plán práce') || h.includes('plan prace')),
+    potvrzena: header.findIndex(
+      (h) =>
+        h.includes('potv. kampaň') ||
+        h.includes('potv. kampan') ||
+        h.includes('potv kampa') ||
+        h.includes('potvrzená kampaň') ||
+        h.includes('potvrzena kampan') ||
+        h.includes('potvrzen') ||
+        h.startsWith('potv.')
+    ),
+    nabidka: header.findIndex(
+      (h) =>
+        h === 'nabídka' ||
+        h === 'nabidka' ||
+        h.startsWith('nab -') ||
+        h.includes('nabídk') ||
+        h.includes('nabidk')
+    ),
+    objednavka: header.findIndex(
+      (h) => h.includes('objednávk') || h.includes('objednavk') || h.startsWith('obj -')
+    ),
+    terminOd: header.findIndex(
+      (h) =>
+        h.includes('termín kampaně od') ||
+        h.includes('termin kampane od') ||
+        h.includes('termín od') ||
+        h.startsWith('od -')
+    ),
+    terminDo: header.findIndex(
+      (h) =>
+        h.includes('termín kampaně do') ||
+        h.includes('termin kampane do') ||
+        h.includes('termín do') ||
+        h.startsWith('do -')
+    ),
+    planPrace: header.findIndex(
+      (h) => h.includes('plán práce') || h.includes('plan prace') || h.startsWith('pp -')
+    ),
     slozkaFtd: header.findIndex((h) => h.includes('složka ftd') || h.includes('slozka ftd')),
-    grafikaKlient: header.findIndex((h) => h.includes('grafika od klienta')),
-    grafikaTisk: header.findIndex((h) => h.includes('grafika do tisku')),
-    vytisteno: header.findIndex((h) => h.includes('vytištěno') || h.includes('vytisteno')),
-    instalace: header.findIndex((h) => h.includes('instalace')),
-    nahranaFtd: header.findIndex((h) => h.includes('nahraná ftd') || h.includes('nahrana ftd')),
-    fakturace: header.findIndex((h) => h.includes('fakturace')),
-    odeslFtd: header.findIndex((h) => h.includes('odesl. ftd') || h.includes('odesl ftd')),
-    odeslFakt: header.findIndex((h) => h.includes('odesl fakt') || h.includes('odesl. fakt')),
+    grafikaKlient: header.findIndex(
+      (h) => h.includes('gg klient') || h.includes('grafika od klienta') || h.includes('grafika klient')
+    ),
+    grafikaTisk: header.findIndex(
+      (h) =>
+        h.includes('gg v tisku') ||
+        h.includes('gg do tisku') ||
+        h.includes('grafika do tisku') ||
+        h.includes('grafika v tisku')
+    ),
+    vytisteno: header.findIndex(
+      (h) => h.includes('gg vytištěno') || h.includes('gg vytisteno') || h.includes('vytištěno') || h.includes('vytisteno')
+    ),
+    instalace: header.findIndex((h) => h.includes('instalace') || h.startsWith('inst -')),
+    nahranaFtd: header.findIndex(
+      (h) => h.includes('ftd disk') || h.includes('nahraná ftd') || h.includes('nahrana ftd')
+    ),
+    fakturace: header.findIndex((h) => h === 'fakturace' || (h.includes('fakturace') && !h.includes('klient'))),
+    odeslFtd: header.findIndex(
+      (h) => h.includes('ftd klient') || h.includes('odesl. ftd') || h.includes('odesl ftd')
+    ),
+    odeslFakt: header.findIndex(
+      (h) => h.includes('fakt klient') || h.includes('odesl fakt') || h.includes('odesl. fakt')
+    ),
   };
 
   const tasks: ParsedGoogleSalesRow[] = [];
+  const hasExplicitCompletedCol = colIdx.hotovaZakazka !== -1;
 
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const rawRow = rows[i];
     const cells = rawRow.cells;
 
-    const rawKlient = (colIdx.klient !== -1 ? cells[colIdx.klient] : '') || '';
+    const rawKlient = ((colIdx.klient !== -1 ? cells[colIdx.klient] : '') || '').replace(/\s+/g, ' ').trim();
     if (isPlaceholderSalesClientName(rawKlient)) {
-      // Skip empty template or 'doplnit' placeholder rows
       continue;
     }
 
-    const clientName = rawKlient.trim();
-    const rawPeriod = (colIdx.obdobi !== -1 ? cells[colIdx.obdobi] : '') || '';
-    const rawObchodnik = (colIdx.obchodnik !== -1 ? cells[colIdx.obchodnik] : '') || '';
-    const rawContactPerson = (colIdx.kontaktOsoba !== -1 ? cells[colIdx.kontaktOsoba] : '') || '';
-    const rawContactDetail = (colIdx.kontaktDetail !== -1 ? cells[colIdx.kontaktDetail] : '') || '';
-    const rawTypZakazky = (colIdx.typZakazky !== -1 ? cells[colIdx.typZakazky] : '') || '';
-    const rawPotvrzena = (colIdx.potvrzena !== -1 ? cells[colIdx.potvrzena] : '') || '';
-    const rawHotova = (colIdx.hotovaZakazka !== -1 ? cells[colIdx.hotovaZakazka] : '') || '';
-    const rawNabidka = (colIdx.nabidka !== -1 ? cells[colIdx.nabidka] : '') || '';
-    const rawObjednavka = (colIdx.objednavka !== -1 ? cells[colIdx.objednavka] : '') || '';
-    const rawTerminOd = (colIdx.terminOd !== -1 ? cells[colIdx.terminOd] : '') || '';
-    const rawTerminDo = (colIdx.terminDo !== -1 ? cells[colIdx.terminDo] : '') || '';
+    const clientName = rawKlient;
+    const rawPeriod = ((colIdx.obdobi !== -1 ? cells[colIdx.obdobi] : '') || '').trim();
+    const rawObchodnik = ((colIdx.obchodnik !== -1 ? cells[colIdx.obchodnik] : '') || '').trim();
+    const rawNextActionTerm = (
+      (colIdx.dalsiAkcniKrokTermin !== -1 ? cells[colIdx.dalsiAkcniKrokTermin] : '') || ''
+    ).trim();
+    const rawPoznamka = ((colIdx.poznamka !== -1 ? cells[colIdx.poznamka] : '') || '').replace(/\s+/g, ' ').trim();
+    const rawDruhaPoznamka = ((colIdx.druhaPoznamka !== -1 ? cells[colIdx.druhaPoznamka] : '') || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const rawContactPerson = ((colIdx.kontaktOsoba !== -1 ? cells[colIdx.kontaktOsoba] : '') || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const rawContactDetail = ((colIdx.kontaktDetail !== -1 ? cells[colIdx.kontaktDetail] : '') || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const rawTypZakazky = ((colIdx.typZakazky !== -1 ? cells[colIdx.typZakazky] : '') || '').trim();
+    const rawPotvrzena = ((colIdx.potvrzena !== -1 ? cells[colIdx.potvrzena] : '') || '').trim();
+    const rawHotova = ((colIdx.hotovaZakazka !== -1 ? cells[colIdx.hotovaZakazka] : '') || '').trim();
+    const rawNabidka = ((colIdx.nabidka !== -1 ? cells[colIdx.nabidka] : '') || '').trim();
+    const rawObjednavka = ((colIdx.objednavka !== -1 ? cells[colIdx.objednavka] : '') || '').trim();
+    const rawTerminOd = ((colIdx.terminOd !== -1 ? cells[colIdx.terminOd] : '') || '').trim();
+    const rawTerminDo = ((colIdx.terminDo !== -1 ? cells[colIdx.terminDo] : '') || '').trim();
+
+    const parsedNextActionDate = rawNextActionTerm
+      ? parseCzechDateShortOrFull(rawNextActionTerm, defaultYear)
+      : null;
+    const nonDateActionTerm = rawNextActionTerm && !parsedNextActionDate ? rawNextActionTerm : '';
+    const actionNoteParts = [nonDateActionTerm, rawPoznamka].filter(Boolean);
+    const actionNote = actionNoteParts.length ? actionNoteParts.join(' · ') : null;
 
     const isCampaignConfirmed = parseBooleanCell(rawPotvrzena);
     const isCompletedOrder = parseBooleanCell(rawHotova);
     const hasOffer = parseBooleanCell(rawNabidka);
-    const orderCode = rawObjednavka.trim() || null;
+    const orderCode = rawObjednavka || null;
     const { dateFrom, dateTo } = parseCampaignDates(rawTerminOd, rawTerminDo, defaultYear);
     const { projectType, label: carrierTypeLabel } = resolveSalesProjectType(rawTypZakazky);
+
+    // Preserve free-text notes accidentally entered in date columns (e.g. price notes)
+    const strayDateNotes: string[] = [];
+    if (rawTerminOd && !dateFrom && !/^\?+$/.test(rawTerminOd)) {
+      strayDateNotes.push(rawTerminOd);
+    }
+    if (rawTerminDo && !dateTo && !/^\?+$/.test(rawTerminDo)) {
+      strayDateNotes.push(rawTerminDo);
+    }
+    const internalSheetNoteParts = [rawDruhaPoznamka, ...strayDateNotes].filter(Boolean);
+    const internalSheetNote = internalSheetNoteParts.length ? internalSheetNoteParts.join(' · ') : null;
 
     const checklist = {
       hotovaZakazka: isCompletedOrder,
@@ -403,41 +737,72 @@ export function parseGoogleSalesSheetRows(
       odeslFakt: colIdx.odeslFakt !== -1 ? parseBooleanCell(cells[colIdx.odeslFakt]) : false,
     };
 
-    // Canonical salesperson naming
     const spInfo = resolveCanonicalSalesperson(rawObchodnik);
     const cleanSpCode = spInfo.code;
     const salespersonName = spInfo.name;
 
+    const isOrderReceived =
+      orderCode?.toUpperCase() === 'PŘIJATÁ' || orderCode?.toUpperCase() === 'PRIJATA';
+    const isCancelledByNote =
+      !isCompletedOrder &&
+      !isCampaignConfirmed &&
+      Boolean(actionNote && /^zrušeno|^zruseno/i.test(actionNote.trim()));
+
     // Status progression logic
     let computedStatus: CrmOrderStatus = 'DRAFT';
-    if (isCompletedOrder || checklist.odeslFakt) {
+    if (isCancelledByNote) {
+      computedStatus = 'CANCELLED';
+    } else if (isCompletedOrder || checklist.odeslFakt) {
       computedStatus = 'COMPLETED';
-    } else if (checklist.fakturace || checklist.odeslFtd || checklist.nahranaFtd) {
-      computedStatus = 'COMPLETED';
-    } else if (checklist.instalace) {
-      computedStatus = 'IN_REALIZATION';
-    } else if (checklist.vytisteno || checklist.grafikaDoTisku) {
-      computedStatus = 'READY_FOR_PRODUCTION';
-    } else if (isCampaignConfirmed || orderCode?.toUpperCase() === 'PŘIJATÁ' || orderCode?.toUpperCase() === 'PRIJATA') {
-      computedStatus = 'CONFIRMED';
+    } else if (hasExplicitCompletedCol) {
+      // Modern sheet has explicit HOTOVÁ ZAKÁZKA + FAKT KLIENT columns:
+      // do not prematurely mark COMPLETED while invoicing is still pending
+      if (checklist.fakturace && checklist.odeslFtd) {
+        computedStatus = 'COMPLETED';
+      } else if (checklist.instalace || checklist.nahranaFtd || checklist.odeslFtd || checklist.fakturace) {
+        computedStatus = 'IN_REALIZATION';
+      } else if (checklist.vytisteno || checklist.grafikaDoTisku) {
+        computedStatus = 'READY_FOR_PRODUCTION';
+      } else if (isCampaignConfirmed || isOrderReceived || checklist.planPrace || checklist.grafikaOdKlienta) {
+        computedStatus = 'CONFIRMED';
+      } else {
+        computedStatus = 'DRAFT';
+      }
     } else {
-      computedStatus = 'DRAFT';
+      // Legacy CSV format without HOTOVÁ ZAKÁZKA column
+      if (checklist.fakturace || checklist.odeslFtd || checklist.nahranaFtd) {
+        computedStatus = 'COMPLETED';
+      } else if (checklist.instalace) {
+        computedStatus = 'IN_REALIZATION';
+      } else if (checklist.vytisteno || checklist.grafikaDoTisku) {
+        computedStatus = 'READY_FOR_PRODUCTION';
+      } else if (isCampaignConfirmed || isOrderReceived) {
+        computedStatus = 'CONFIRMED';
+      } else {
+        computedStatus = 'DRAFT';
+      }
     }
 
     const cleanClientSnippet = clientName.toLowerCase().replace(/[^a-z0-9]/gi, '_').slice(0, 30);
     const cleanCarrierSnippet = (rawTypZakazky || 'cp').toLowerCase().replace(/[^a-z0-9]/gi, '');
     const cleanPeriodSnippet = (rawPeriod || 'kampan').toLowerCase().replace(/[^a-z0-9]/gi, '');
-    const sheetKey = `gsheet_sales_${cleanPeriodSnippet}_${cleanClientSnippet}_${cleanCarrierSnippet}_r${rawRow.rowNumber}`;
+    const keyPrefix = sheetSource === 'LEADS' ? 'gsheet_lead' : 'gsheet_sales';
+    const sheetKey = `${keyPrefix}_${cleanPeriodSnippet}_${cleanClientSnippet}_${cleanCarrierSnippet}_r${rawRow.rowNumber}`;
 
     tasks.push({
       sheetRowIndex: rawRow.rowNumber,
-      period: rawPeriod.trim(),
+      sheetSource,
+      period: rawPeriod,
       salespersonCode: cleanSpCode,
       salespersonName,
       clientName,
-      contactPerson: rawContactPerson.trim() || null,
-      contactDetail: rawContactDetail.trim() || null,
-      carrierTypeRaw: rawTypZakazky.trim(),
+      contactPerson: rawContactPerson || null,
+      contactDetail: rawContactDetail || null,
+      nextActionRaw: rawNextActionTerm || null,
+      nextActionDate: parsedNextActionDate,
+      actionNote,
+      internalSheetNote,
+      carrierTypeRaw: rawTypZakazky,
       carrierTypeLabel,
       projectType,
       isCampaignConfirmed,
@@ -455,18 +820,164 @@ export function parseGoogleSalesSheetRows(
   return tasks;
 }
 
+export function parseGoogleSalesCrmRows(
+  rows: Array<{ rowNumber: number; cells: string[]; links?: Array<string | null> }>
+): ParsedGoogleSalesCrmRow[] {
+  if (!rows.length) return [];
+
+  const headerIdx = rows.findIndex(
+    (r) =>
+      r.cells.some((c) => /^firma$|^klient$|název firmy/i.test(c.trim())) &&
+      r.cells.some((c) => /obchodn|odvětv|odvetv|email|e-mail/i.test(c.trim()))
+  );
+  if (headerIdx === -1) return [];
+
+  const header = rows[headerIdx].cells.map((c) => c.replace(/\s+/g, ' ').toLowerCase().trim());
+
+  const colIdx = {
+    obchodnik: header.findIndex((h) => h.includes('obchodn')),
+    firma: header.findIndex((h) => h === 'firma' || h === 'klient' || h.includes('firma')),
+    odvetvi: header.findIndex((h) => h.includes('odvětv') || h.includes('odvetv') || h.includes('obor')),
+    kontaktOsoba: header.findIndex((h) => h.includes('kontaktní osoba') || h.includes('kontaktni osoba') || h === 'kontakt'),
+    telefon: header.findIndex((h) => h.includes('tel') || h.includes('mobil')),
+    email: header.findIndex((h) => h.includes('email') || h.includes('e-mail')),
+    terminyAkci: header.findIndex((h) => h.includes('termíny akcí') || h.includes('terminy akci')),
+    terminOsloveni: header.findIndex((h) => h.includes('termín oslovení') || h.includes('termin osloveni')),
+    infoOKlientovi: header.findIndex((h) => h.includes('informace o klientovi') || h.includes('informace')),
+    posledniBudget: header.findIndex((h) => h.includes('buget') || h.includes('budget') || h.includes('ceny')),
+    objednavkaOdkaz: header.findIndex((h) => h.includes('objednávka') || h.includes('objednavka') || h.includes('odkaz')),
+    stav: header.findIndex((h) => h === 'stav' || h.startsWith('stav ')),
+    udelano: header.findIndex((h) => h.includes('uděláno') || h.includes('udelano')),
+    zjisteno: header.findIndex((h) => h.includes('zjištěno') || h.includes('zjisteno')),
+    dalsiKrok: header.findIndex((h) => h.includes('další krok') || h.includes('dalsi krok')),
+  };
+
+  // Detect optional unlabelled note column between Objednávka/odkaz and Stav (column L in SeePoint's CRM tab)
+  const extraNoteColIdx =
+    colIdx.objednavkaOdkaz !== -1 &&
+    colIdx.stav > colIdx.objednavkaOdkaz + 1 &&
+    header[colIdx.objednavkaOdkaz + 1] === ''
+      ? colIdx.objednavkaOdkaz + 1
+      : -1;
+
+  const result: ParsedGoogleSalesCrmRow[] = [];
+
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const rawRow = rows[i];
+    const cells = rawRow.cells;
+
+    const rawFirma = ((colIdx.firma !== -1 ? cells[colIdx.firma] : '') || '').replace(/\s+/g, ' ').trim();
+    if (isPlaceholderSalesClientName(rawFirma)) {
+      continue;
+    }
+
+    const rawObchodnik = ((colIdx.obchodnik !== -1 ? cells[colIdx.obchodnik] : '') || '').trim();
+    const spInfo = resolveCanonicalSalesperson(rawObchodnik);
+
+    const industry = ((colIdx.odvetvi !== -1 ? cells[colIdx.odvetvi] : '') || '').trim() || null;
+    const contactPerson = ((colIdx.kontaktOsoba !== -1 ? cells[colIdx.kontaktOsoba] : '') || '').trim() || null;
+    const rawPhone = ((colIdx.telefon !== -1 ? cells[colIdx.telefon] : '') || '').trim() || null;
+    const rawEmail = ((colIdx.email !== -1 ? cells[colIdx.email] : '') || '').trim().toLowerCase() || null;
+    const emailMatch = rawEmail?.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+    const email = emailMatch ? emailMatch[0].toLowerCase() : null;
+
+    const eventTiming = ((colIdx.terminyAkci !== -1 ? cells[colIdx.terminyAkci] : '') || '').trim() || null;
+    const outreachTiming = ((colIdx.terminOsloveni !== -1 ? cells[colIdx.terminOsloveni] : '') || '').trim() || null;
+    const baseInfo = ((colIdx.infoOKlientovi !== -1 ? cells[colIdx.infoOKlientovi] : '') || '').trim();
+    const extraInfo = extraNoteColIdx !== -1 ? (cells[extraNoteColIdx] || '').trim() : '';
+    const clientInfo = [baseInfo, extraInfo].filter(Boolean).join(' · ') || null;
+
+    const lastBudgetRaw = ((colIdx.posledniBudget !== -1 ? cells[colIdx.posledniBudget] : '') || '').trim() || null;
+    let lastBudgetCzk: number | null = null;
+    if (lastBudgetRaw) {
+      const digitsOnly = lastBudgetRaw.replace(/\s+/g, '').replace(/kč|czk/gi, '').replace(',', '.');
+      const parsedNum = Number.parseFloat(digitsOnly);
+      if (Number.isFinite(parsedNum) && parsedNum >= 0 && /^[\d.]+$/.test(digitsOnly)) {
+        lastBudgetCzk = Math.round(parsedNum);
+      }
+    }
+
+    const rawOrderOrLink = ((colIdx.objednavkaOdkaz !== -1 ? cells[colIdx.objednavkaOdkaz] : '') || '').trim();
+    const orderHyperlink =
+      colIdx.objednavkaOdkaz !== -1 && rawRow.links ? rawRow.links[colIdx.objednavkaOdkaz] : null;
+    const orderOrLink =
+      rawOrderOrLink && orderHyperlink && rawOrderOrLink !== orderHyperlink
+        ? `${rawOrderOrLink} (${orderHyperlink})`
+        : orderHyperlink || rawOrderOrLink || null;
+
+    const statusRaw = ((colIdx.stav !== -1 ? cells[colIdx.stav] : '') || '').trim() || null;
+    const doneNote = ((colIdx.udelano !== -1 ? cells[colIdx.udelano] : '') || '').trim() || null;
+    const findingsNote = ((colIdx.zjisteno !== -1 ? cells[colIdx.zjisteno] : '') || '').trim() || null;
+    const nextStep = ((colIdx.dalsiKrok !== -1 ? cells[colIdx.dalsiKrok] : '') || '').trim() || null;
+
+    result.push({
+      sheetRowIndex: rawRow.rowNumber,
+      salespersonCode: spInfo.code,
+      salespersonName: spInfo.name,
+      companyName: rawFirma,
+      industry,
+      pricingSegment: resolveCrmIndustryPricingSegment(industry),
+      clientStatus: resolveCrmRowClientStatus(statusRaw),
+      contactPerson,
+      phone: rawPhone,
+      email,
+      eventTiming,
+      outreachTiming,
+      clientInfo,
+      lastBudgetCzk,
+      lastBudgetRaw,
+      orderOrLink,
+      statusRaw,
+      doneNote,
+      findingsNote,
+      nextStep,
+    });
+  }
+
+  return result;
+}
+
 export function parseGoogleSalesSheetCsv(csvContent: string, defaultYear = 2026): ParsedGoogleSalesRow[] {
   const rows = parseCsvRows(csvContent);
   return parseGoogleSalesSheetRows(
     rows.map((cells, idx) => ({ rowNumber: idx + 1, cells })),
-    defaultYear
+    defaultYear,
+    { sheetSource: 'ORDERS' }
   );
 }
 
-export async function parseGoogleSalesSheetXlsx(
+function extractWorksheetRows(
+  ws: ExcelJS.Worksheet,
+  minCols = 26
+): Array<{ rowNumber: number; cells: string[]; links: Array<string | null> }> {
+  const maxCol = Math.max(ws.columnCount || 0, minCols);
+  const rawRows: Array<{ rowNumber: number; cells: string[]; links: Array<string | null> }> = [];
+
+  ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    const cells: string[] = [];
+    const links: Array<string | null> = [];
+    for (let c = 1; c <= maxCol; c++) {
+      const val = row.getCell(c).value;
+      cells.push(unwrapExcelValueToString(val));
+      links.push(extractExcelCellHyperlink(val));
+    }
+    rawRows.push({ rowNumber, cells, links });
+  });
+
+  return rawRows;
+}
+
+export type ParsedGoogleSalesWorkbook = {
+  sheetNames: string[];
+  orders: ParsedGoogleSalesRow[];
+  leads: ParsedGoogleSalesRow[];
+  crmClients: ParsedGoogleSalesCrmRow[];
+};
+
+export async function parseGoogleSalesWorkbookXlsx(
   buffer: ArrayBuffer | Uint8Array | Buffer,
   defaultYear = 2026
-): Promise<ParsedGoogleSalesRow[]> {
+): Promise<ParsedGoogleSalesWorkbook> {
   const wb = new ExcelJS.Workbook();
   const nodeBuf = Buffer.isBuffer(buffer)
     ? buffer
@@ -476,33 +987,65 @@ export async function parseGoogleSalesSheetXlsx(
 
   await wb.xlsx.load(nodeBuf as unknown as ArrayBuffer);
 
-  const ws =
-    wb.worksheets.find((s) => /zakázk|zakazk|obchod/i.test(s.name)) ||
-    wb.worksheets[0];
-  if (!ws) return [];
+  const sheetNames = wb.worksheets.map((s) => s.name);
 
-  const maxCol = Math.max(ws.columnCount || 0, 22);
-  const rawRows: Array<{ rowNumber: number; cells: string[] }> = [];
+  // 1. ZAKÁZKY (main orders sheet, excluding LEADY)
+  const ordersWs =
+    wb.worksheets.find(
+      (s) => /zakázk|zakazk|obchod/i.test(s.name) && !/lead|potenci/i.test(s.name)
+    ) || wb.worksheets[0];
 
-  ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    const cells: string[] = [];
-    for (let c = 1; c <= maxCol; c++) {
-      const val = row.getCell(c).value;
-      cells.push(unwrapExcelValueToString(val));
+  const orders = ordersWs
+    ? parseGoogleSalesSheetRows(extractWorksheetRows(ordersWs, 26), defaultYear, { sheetSource: 'ORDERS' })
+    : [];
+
+  // 2. LEADY - Potenciální zakázky
+  const leadsWs = wb.worksheets.find((s) => /lead|potenci/i.test(s.name) && s !== ordersWs);
+  let leads: ParsedGoogleSalesRow[] = [];
+  if (leadsWs) {
+    try {
+      leads = parseGoogleSalesSheetRows(extractWorksheetRows(leadsWs, 26), defaultYear, {
+        sheetSource: 'LEADS',
+      });
+    } catch {
+      leads = [];
     }
-    rawRows.push({ rowNumber, cells });
-  });
+  }
 
-  return parseGoogleSalesSheetRows(rawRows, defaultYear);
+  // 3. CRM (accounts & industry pricing intelligence)
+  const crmWs = wb.worksheets.find((s) => /\bcrm\b/i.test(s.name) && s !== ordersWs && s !== leadsWs);
+  const crmClients = crmWs ? parseGoogleSalesCrmRows(extractWorksheetRows(crmWs, 20)) : [];
+
+  return {
+    sheetNames,
+    orders,
+    leads,
+    crmClients,
+  };
+}
+
+export async function parseGoogleSalesSheetXlsx(
+  buffer: ArrayBuffer | Uint8Array | Buffer,
+  defaultYear = 2026
+): Promise<ParsedGoogleSalesRow[]> {
+  const parsed = await parseGoogleSalesWorkbookXlsx(buffer, defaultYear);
+  return [...parsed.orders, ...parsed.leads];
 }
 
 export type SyncGoogleSalesResult = {
   success: boolean;
   totalParsed: number;
+  ordersParsedCount?: number;
+  leadsParsedCount?: number;
+  crmClientsParsedCount?: number;
+  sheetNames?: string[];
   createdOrdersCount: number;
   updatedOrdersCount: number;
   skippedOrdersCount: number;
+  removedStaleOrdersCount?: number;
   createdClientsCount: number;
+  updatedCrmClientsCount?: number;
+  syncedTasksCount?: number;
   lastSyncAt: string;
   orders: Array<{
     id: string;
@@ -512,6 +1055,7 @@ export type SyncGoogleSalesResult = {
     carrierTypeLabel: string;
     status: CrmOrderStatus;
     isConfirmed: boolean;
+    isLead?: boolean;
     dateFrom: string | null;
     dateTo: string | null;
   }>;
@@ -535,7 +1079,11 @@ export async function syncGoogleSalesToCrm(
   const { organizationId, sheetUrl = DEFAULT_GOOGLE_SALES_SHEET_CSV_URL, csvContent, defaultYear = 2026 } = options;
   const client = dependencies?.tx || prisma;
 
-  const isDefaultSheet = !options.sheetUrl || options.sheetUrl === DEFAULT_GOOGLE_SALES_SHEET_CSV_URL;
+  const isDefaultSheet =
+    !options.sheetUrl ||
+    options.sheetUrl === DEFAULT_GOOGLE_SALES_SHEET_CSV_URL ||
+    options.sheetUrl === DEFAULT_GOOGLE_SALES_SHEET_URL;
+
   if (isDefaultSheet && 'organization' in client && client.organization) {
     const org = await client.organization.findUnique({
       where: { id: organizationId },
@@ -548,14 +1096,19 @@ export async function syncGoogleSalesToCrm(
     }
   }
 
-  let tasks: ParsedGoogleSalesRow[] | null = null;
+  let ordersRows: ParsedGoogleSalesRow[] | null = null;
+  let leadsRows: ParsedGoogleSalesRow[] = [];
+  let crmRows: ParsedGoogleSalesCrmRow[] = [];
+  let sheetNames: string[] = [];
+  let isFullWorkbookSync = false;
 
   if (csvContent || dependencies?.fetchCsvFn) {
     let content = csvContent;
     if (!content && dependencies?.fetchCsvFn) {
       content = await dependencies.fetchCsvFn(sheetUrl);
     }
-    tasks = content ? parseGoogleSalesSheetCsv(content, defaultYear) : [];
+    ordersRows = content ? parseGoogleSalesSheetCsv(content, defaultYear) : [];
+    sheetNames = ['CSV'];
   } else {
     const xlsxUrl = toGoogleSalesSheetsXlsxUrl(sheetUrl);
     if (dependencies?.fetchXlsxFn || xlsxUrl) {
@@ -568,30 +1121,45 @@ export async function syncGoogleSalesToCrm(
             return await res.arrayBuffer();
           });
         const buffer = await fetchXlsx(xlsxUrl || sheetUrl);
-        tasks = await parseGoogleSalesSheetXlsx(buffer, defaultYear);
+        const workbookData = await parseGoogleSalesWorkbookXlsx(buffer, defaultYear);
+        ordersRows = workbookData.orders;
+        leadsRows = workbookData.leads;
+        crmRows = workbookData.crmClients;
+        sheetNames = workbookData.sheetNames;
+        isFullWorkbookSync = true;
       } catch (xlsxErr) {
         console.warn('[google-sales-sync] XLSX parse fallback to CSV:', xlsxErr);
       }
     }
 
-    if (!tasks) {
+    if (!ordersRows) {
       const res = await fetch(sheetUrl, { headers: { 'User-Agent': 'SeePoint-OS-Sales-Sync/1.0' } });
       if (!res.ok) {
         throw new Error(`Stažení Google tabulky obchodníků selhalo (kód ${res.status}).`);
       }
       const content = await res.text();
-      tasks = parseGoogleSalesSheetCsv(content, defaultYear);
+      ordersRows = parseGoogleSalesSheetCsv(content, defaultYear);
+      sheetNames = ['ZAKÁZKY (CSV)'];
     }
   }
 
-  if (!tasks.length) {
+  const allOrderAndLeadTasks: ParsedGoogleSalesRow[] = [...(ordersRows || []), ...leadsRows];
+
+  if (!allOrderAndLeadTasks.length && !crmRows.length) {
     return {
       success: true,
       totalParsed: 0,
+      ordersParsedCount: 0,
+      leadsParsedCount: 0,
+      crmClientsParsedCount: 0,
+      sheetNames,
       createdOrdersCount: 0,
       updatedOrdersCount: 0,
       skippedOrdersCount: 0,
+      removedStaleOrdersCount: 0,
       createdClientsCount: 0,
+      updatedCrmClientsCount: 0,
+      syncedTasksCount: 0,
       lastSyncAt: new Date().toISOString(),
       orders: [],
     };
@@ -610,13 +1178,11 @@ export async function syncGoogleSalesToCrm(
     const targetEmail = known?.email?.toLowerCase();
     const targetName = (known?.name || spName).toLowerCase();
 
-    // 1. Direct email match
     if (targetEmail) {
       const byEmail = users.find((u) => u.email.toLowerCase() === targetEmail);
       if (byEmail) return byEmail.id;
     }
 
-    // 2. Exact or partial full name match
     const byName = users.find((u) => {
       const uNorm = u.name.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
       const tNorm = targetName.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
@@ -627,25 +1193,365 @@ export async function syncGoogleSalesToCrm(
     return null;
   };
 
+  const canSyncCrmTasks =
+    'crmTask' in client &&
+    Boolean(client.crmTask) &&
+    typeof (client.crmTask as { findFirst?: unknown }).findFirst === 'function';
+  const canBatchPreload =
+    typeof (client.client as { findMany?: unknown }).findMany === 'function' &&
+    typeof (client.clientContact as { findMany?: unknown }).findMany === 'function' &&
+    typeof (client.crmOrder as { findMany?: unknown }).findMany === 'function';
+
+  type CachedClientRow = Awaited<ReturnType<typeof client.client.findFirst>>;
+  type CachedContactRow = Awaited<ReturnType<typeof client.clientContact.findFirst>>;
+  type CachedOrderRow = Awaited<ReturnType<typeof client.crmOrder.findFirst>>;
+  type CachedTaskRow = Awaited<ReturnType<typeof client.crmTask.findFirst>>;
+
+  const clientsByNorm = new Map<string, NonNullable<CachedClientRow>>();
+  const contactsByClientId = new Map<string, Array<NonNullable<CachedContactRow>>>();
+  const ordersByCode = new Map<string, NonNullable<CachedOrderRow>>();
+  const ordersByClientId = new Map<string, Array<NonNullable<CachedOrderRow>>>();
+  const gsheetTasksByMarker = new Map<string, NonNullable<CachedTaskRow>>();
+
+  if (canBatchPreload) {
+    const [allClients, allContacts, allOrders, allGsheetTasks] = await Promise.all([
+      client.client.findMany({ where: { organizationId } }),
+      client.clientContact.findMany({ where: { organizationId } }),
+      client.crmOrder.findMany({ where: { organizationId }, orderBy: { createdAt: 'desc' } }),
+      canSyncCrmTasks && typeof (client.crmTask as { findMany?: unknown }).findMany === 'function'
+        ? client.crmTask.findMany({
+            where: { organizationId, description: { contains: '[GSHEET:' } },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    for (const c of allClients) {
+      clientsByNorm.set(c.normalizedName, c);
+    }
+    for (const ct of allContacts) {
+      const list = contactsByClientId.get(ct.clientId) || [];
+      list.push(ct);
+      contactsByClientId.set(ct.clientId, list);
+    }
+    for (const o of allOrders) {
+      if (o.clientOrderCode && !ordersByCode.has(o.clientOrderCode)) {
+        ordersByCode.set(o.clientOrderCode, o);
+      }
+      const list = ordersByClientId.get(o.clientId) || [];
+      list.push(o);
+      ordersByClientId.set(o.clientId, list);
+    }
+    for (const t of allGsheetTasks) {
+      const match = t.description?.match(/\[GSHEET:([^\]]+)\]/);
+      if (match?.[1] && !gsheetTasksByMarker.has(match[1])) {
+        gsheetTasksByMarker.set(match[1], t);
+      }
+    }
+  }
+
+  const findClientByNorm = async (norm: string) => {
+    if (canBatchPreload) return clientsByNorm.get(norm) || null;
+    return await client.client.findFirst({ where: { organizationId, normalizedName: norm } });
+  };
+
+  const findContactForClient = async (
+    clientId: string,
+    email: string | null,
+    firstName: string,
+    lastName: string
+  ) => {
+    if (canBatchPreload) {
+      const list = contactsByClientId.get(clientId) || [];
+      return (
+        list.find(
+          (ct) =>
+            (email && ct.email?.toLowerCase() === email.toLowerCase()) ||
+            (ct.firstName === firstName && ct.lastName === lastName)
+        ) || null
+      );
+    }
+    return await client.clientContact.findFirst({
+      where: {
+        organizationId,
+        clientId,
+        OR: [...(email ? [{ email }] : []), { firstName, lastName }],
+      },
+    });
+  };
+
+  const upsertFollowUpCrmTask = async (params: {
+    markerKey: string;
+    clientId: string;
+    contactId: string | null;
+    crmOrderId: string | null;
+    assignedUserId: string | null;
+    title: string;
+    description: string;
+    dueDate: Date | null;
+    taskType: CrmTaskType;
+    shouldClose: boolean;
+  }): Promise<boolean> => {
+    if (!canSyncCrmTasks || !params.assignedUserId) return false;
+    const marker = `[GSHEET:${params.markerKey}]`;
+    const existingTask = canBatchPreload
+      ? gsheetTasksByMarker.get(params.markerKey) || null
+      : await client.crmTask.findFirst({
+          where: {
+            organizationId,
+            clientId: params.clientId,
+            description: { contains: marker },
+          },
+        });
+
+    if (params.shouldClose) {
+      if (existingTask && (existingTask.status === 'TODO' || existingTask.status === 'IN_PROGRESS')) {
+        const closed = await client.crmTask.update({
+          where: { id: existingTask.id },
+          data: {
+            status: 'DONE',
+            completedAt: new Date(),
+          },
+        });
+        if (canBatchPreload) gsheetTasksByMarker.set(params.markerKey, closed);
+        return true;
+      }
+      return false;
+    }
+
+    if (!params.dueDate) return false;
+
+    const fullDescription = `${marker}\n${params.description}`.trim();
+    if (existingTask) {
+      if (
+        existingTask.status === 'DONE' &&
+        existingTask.dueDate.toISOString().slice(0, 10) === params.dueDate.toISOString().slice(0, 10)
+      ) {
+        return false;
+      }
+      const sameTitle = existingTask.title === params.title;
+      const sameDue = existingTask.dueDate.toISOString().slice(0, 10) === params.dueDate.toISOString().slice(0, 10);
+      const sameDesc = existingTask.description === fullDescription;
+      const sameUser = existingTask.assignedUserId === params.assignedUserId;
+      if (sameTitle && sameDue && sameDesc && sameUser && existingTask.status !== 'DONE') {
+        return false;
+      }
+      const updatedTask = await client.crmTask.update({
+        where: { id: existingTask.id },
+        data: {
+          title: params.title,
+          description: fullDescription,
+          dueDate: params.dueDate,
+          assignedUserId: params.assignedUserId,
+          contactId: params.contactId || existingTask.contactId,
+          crmOrderId: params.crmOrderId || existingTask.crmOrderId,
+          status: existingTask.status === 'DONE' ? 'TODO' : existingTask.status,
+          completedAt: existingTask.status === 'DONE' ? null : existingTask.completedAt,
+        },
+      });
+      if (canBatchPreload) gsheetTasksByMarker.set(params.markerKey, updatedTask);
+      return true;
+    }
+
+    const createdTask = await client.crmTask.create({
+      data: {
+        organizationId,
+        clientId: params.clientId,
+        contactId: params.contactId,
+        crmOrderId: params.crmOrderId,
+        assignedUserId: params.assignedUserId,
+        createdUserId: params.assignedUserId,
+        title: params.title,
+        description: fullDescription,
+        type: params.taskType,
+        priority: 'NORMAL',
+        status: 'TODO',
+        dueDate: params.dueDate,
+      },
+    });
+    if (canBatchPreload) gsheetTasksByMarker.set(params.markerKey, createdTask);
+    return true;
+  };
+
   let createdOrdersCount = 0;
   let updatedOrdersCount = 0;
   let skippedOrdersCount = 0;
+  let removedStaleOrdersCount = 0;
   let createdClientsCount = 0;
+  let updatedCrmClientsCount = 0;
+  let syncedTasksCount = 0;
   const syncedOrders: SyncGoogleSalesResult['orders'] = [];
+  const matchedOrderIds = new Set<string>();
 
-  for (const task of tasks) {
+  // 1. Sync CRM sheet companies first (grouped by normalizedName so multi-row companies produce one deterministic CRM block)
+  const crmBySalesperson: Record<string, number> = {};
+  const canUpdateClients = typeof (client.client as { update?: unknown }).update === 'function';
+  const crmGroups = new Map<string, ParsedGoogleSalesCrmRow[]>();
+
+  for (const crmRow of crmRows) {
+    crmBySalesperson[crmRow.salespersonCode] = (crmBySalesperson[crmRow.salespersonCode] || 0) + 1;
+    const norm = normalizeClientName(crmRow.companyName);
+    const group = crmGroups.get(norm) || [];
+    group.push(crmRow);
+    crmGroups.set(norm, group);
+  }
+
+  for (const [normClient, groupRows] of crmGroups.entries()) {
+    const primaryCrmRow = groupRows[0];
+    const assignedUserId = resolveUserId(primaryCrmRow.salespersonCode, primaryCrmRow.salespersonName);
+
+    let clientRow = await findClientByNorm(normClient);
+
+    const primaryContactDetails = parseContactDetails(
+      primaryCrmRow.contactPerson,
+      [primaryCrmRow.email, primaryCrmRow.phone].filter(Boolean).join(' ')
+    );
+    const effectiveEmail = primaryCrmRow.email || primaryContactDetails.email || null;
+    const effectivePhone = primaryCrmRow.phone || primaryContactDetails.phone || null;
+
+    // Combine intelligence lines if multiple rows share the same company name
+    const combinedNoteBody = groupRows
+      .map((r) =>
+        buildCrmSheetIntelligenceBlock(r)
+          .replace(CRM_SHEET_NOTE_START, '')
+          .replace(CRM_SHEET_NOTE_END, '')
+          .trim()
+      )
+      .join('\n---\n');
+    const crmNoteBlock = `${CRM_SHEET_NOTE_START}\n${combinedNoteBody}\n${CRM_SHEET_NOTE_END}`;
+
+    if (!clientRow) {
+      clientRow = await client.client.create({
+        data: {
+          organizationId,
+          name: primaryCrmRow.companyName,
+          normalizedName: normClient,
+          contactPerson:
+            primaryCrmRow.contactPerson ||
+            (effectiveEmail || effectivePhone
+              ? `${primaryContactDetails.firstName} ${primaryContactDetails.lastName}`
+              : null),
+          email: effectiveEmail,
+          phone: effectivePhone,
+          assignedUserId: assignedUserId || undefined,
+          source: 'IMPORT',
+          status: primaryCrmRow.clientStatus,
+          clientType: 'DIRECT_CLIENT',
+          pricingSegment: primaryCrmRow.pricingSegment,
+          note: crmNoteBlock,
+        },
+      });
+      if (canBatchPreload) clientsByNorm.set(normClient, clientRow);
+      createdClientsCount++;
+    } else if (canUpdateClients) {
+      const currentClient = clientRow;
+      const normLineEndings = (s: string | null | undefined) => (s || '').replace(/\r\n/g, '\n').trim();
+      const mergedNote = mergeClientNoteWithCrmSheetBlock(currentClient.note, crmNoteBlock);
+      const nextContactPerson = currentClient.contactPerson || primaryCrmRow.contactPerson || null;
+      const nextEmail = currentClient.email || effectiveEmail || null;
+      const nextPhone = currentClient.phone || effectivePhone || null;
+      const nextAssignedUserId = currentClient.assignedUserId || assignedUserId || null;
+      const bestSegment =
+        groupRows.find((r) => r.pricingSegment !== 'COMMERCIAL')?.pricingSegment || primaryCrmRow.pricingSegment;
+      const nextPricingSegment =
+        currentClient.pricingSegment === 'COMMERCIAL' && bestSegment !== 'COMMERCIAL'
+          ? bestSegment
+          : currentClient.pricingSegment || bestSegment;
+
+      const needsClientUpdate =
+        normLineEndings(mergedNote) !== normLineEndings(currentClient.note) ||
+        nextContactPerson !== (currentClient.contactPerson || null) ||
+        nextEmail !== (currentClient.email || null) ||
+        nextPhone !== (currentClient.phone || null) ||
+        nextAssignedUserId !== (currentClient.assignedUserId || null) ||
+        nextPricingSegment !== currentClient.pricingSegment;
+
+      if (needsClientUpdate) {
+        clientRow = await client.client.update({
+          where: { id: clientRow.id },
+          data: {
+            contactPerson: nextContactPerson,
+            email: nextEmail,
+            phone: nextPhone,
+            assignedUserId: nextAssignedUserId || undefined,
+            pricingSegment: nextPricingSegment,
+            note: mergedNote,
+          },
+        });
+        if (canBatchPreload) clientsByNorm.set(normClient, clientRow);
+        updatedCrmClientsCount++;
+      }
+    }
+
+    for (const crmRow of groupRows) {
+      const rowContactDetails = parseContactDetails(
+        crmRow.contactPerson,
+        [crmRow.email, crmRow.phone].filter(Boolean).join(' ')
+      );
+      const rowEmail = crmRow.email || rowContactDetails.email || null;
+      const rowPhone = crmRow.phone || rowContactDetails.phone || null;
+
+      let contactRow: { id: string } | null = null;
+      if (crmRow.contactPerson || rowEmail || rowPhone) {
+        contactRow = await findContactForClient(
+          clientRow.id,
+          rowEmail,
+          rowContactDetails.firstName,
+          rowContactDetails.lastName
+        );
+        if (!contactRow) {
+          const createdContact = await client.clientContact.create({
+            data: {
+              organizationId,
+              clientId: clientRow.id,
+              firstName: rowContactDetails.firstName,
+              lastName: rowContactDetails.lastName,
+              email: rowEmail,
+              phone: rowPhone,
+              isPrimary: crmRow === primaryCrmRow,
+              isCommercial: true,
+            },
+          });
+          contactRow = createdContact;
+          if (canBatchPreload) {
+            const list = contactsByClientId.get(clientRow.id) || [];
+            list.push(createdContact);
+            contactsByClientId.set(clientRow.id, list);
+          }
+        }
+      }
+
+      const rowUserId = resolveUserId(crmRow.salespersonCode, crmRow.salespersonName);
+      if (crmRow.nextStep && rowUserId) {
+        const parsedStepDate = parseCzechDateShortOrFull(crmRow.nextStep, defaultYear);
+        const taskSynced = await upsertFollowUpCrmTask({
+          markerKey: `crm_${normClient}_r${crmRow.sheetRowIndex}`,
+          clientId: clientRow.id,
+          contactId: contactRow?.id || null,
+          crmOrderId: null,
+          assignedUserId: rowUserId,
+          title: `CRM krok (${crmRow.companyName}): ${crmRow.nextStep.slice(0, 80)}`,
+          description: `Synchronizováno z listu CRM (${crmRow.salespersonName}). Další krok: ${crmRow.nextStep}`,
+          dueDate: parsedStepDate || new Date(),
+          taskType: 'CALL_CLIENT',
+          shouldClose: false,
+        });
+        if (taskSynced) syncedTasksCount++;
+      }
+    }
+  }
+
+  // 2. Sync ZAKÁZKY (orders) and LEADY - Potenciální zakázky (leads)
+  const canQueryManyOrders = typeof (client.crmOrder as { findMany?: unknown }).findMany === 'function';
+
+  for (const task of allOrderAndLeadTasks) {
+    const isLead = task.sheetSource === 'LEADS';
     const assignedUserId = resolveUserId(task.salespersonCode, task.salespersonName);
     const normClient = normalizeClientName(task.clientName);
 
-    // 1. Find or create Client
-    let clientRow = await client.client.findFirst({
-      where: {
-        organizationId,
-        normalizedName: normClient,
-      },
-    });
+    let clientRow = await findClientByNorm(normClient);
 
-    const contactDetails = parseContactDetails(task.contactPerson, task.contactDetail);
+    const fallbackNotesForContact = [task.actionNote, task.internalSheetNote].filter(Boolean).join(' ');
+    const contactDetails = parseContactDetails(task.contactPerson, task.contactDetail, fallbackNotesForContact);
 
     if (!clientRow) {
       clientRow = await client.client.create({
@@ -653,35 +1559,35 @@ export async function syncGoogleSalesToCrm(
           organizationId,
           name: task.clientName,
           normalizedName: normClient,
-          contactPerson: task.contactPerson || `${contactDetails.firstName} ${contactDetails.lastName}`,
+          contactPerson:
+            task.contactPerson ||
+            (contactDetails.email || contactDetails.phone
+              ? `${contactDetails.firstName} ${contactDetails.lastName}`
+              : undefined),
           email: contactDetails.email || null,
           phone: contactDetails.phone || null,
           assignedUserId: assignedUserId || undefined,
-          source: 'WEBSITE',
-          status: 'ACTIVE',
+          source: isLead ? 'OUTBOUND' : 'WEBSITE',
+          status: isLead && !task.isCampaignConfirmed ? 'LEAD' : 'ACTIVE',
           clientType: 'DIRECT_CLIENT',
           pricingSegment: 'COMMERCIAL',
         },
       });
+      if (canBatchPreload) clientsByNorm.set(normClient, clientRow);
       createdClientsCount++;
     }
 
-    // 2. Find or create ClientContact
-    let contactRow = null;
+    let contactRow: { id: string } | null = null;
     if (task.contactPerson || contactDetails.email || contactDetails.phone) {
-      contactRow = await client.clientContact.findFirst({
-        where: {
-          organizationId,
-          clientId: clientRow.id,
-          OR: [
-            ...(contactDetails.email ? [{ email: contactDetails.email }] : []),
-            { firstName: contactDetails.firstName, lastName: contactDetails.lastName },
-          ],
-        },
-      });
+      contactRow = await findContactForClient(
+        clientRow.id,
+        contactDetails.email,
+        contactDetails.firstName,
+        contactDetails.lastName
+      );
 
       if (!contactRow) {
-        contactRow = await client.clientContact.create({
+        const createdContact = await client.clientContact.create({
           data: {
             organizationId,
             clientId: clientRow.id,
@@ -693,21 +1599,39 @@ export async function syncGoogleSalesToCrm(
             isCommercial: true,
           },
         });
+        contactRow = createdContact;
+        if (canBatchPreload) {
+          const list = contactsByClientId.get(clientRow.id) || [];
+          list.push(createdContact);
+          contactsByClientId.set(clientRow.id, list);
+        }
       }
     }
 
-    // 3. Find or create CrmOrder
-    const orderTitle = `Kampaň: ${task.clientName} – ${task.carrierTypeLabel}${task.period ? ` (${task.period})` : ''}`;
+    const titlePrefix = isLead ? 'Lead' : 'Kampaň';
+    const orderTitle = `${titlePrefix}: ${task.clientName} – ${task.carrierTypeLabel}${
+      task.period ? ` (${task.period})` : ''
+    }`;
+    const nextActionDateIso = task.nextActionDate ? task.nextActionDate.toISOString().slice(0, 10) : null;
+    const effectiveContactDetail = task.contactDetail || contactDetails.email || contactDetails.phone || null;
+
     const orderNote = [
-      `Období: ${task.period || 'neuvedeno'}`,
+      isLead ? 'Zdroj: LEADY – Potenciální zakázky' : undefined,
+      `Období: ${formatSalesPeriodLabel(task.period) || 'neuvedeno'}`,
       `Obchodník: ${task.salespersonName} (${task.salespersonCode})`,
+      nextActionDateIso ? `Termín dalšího kroku: ${nextActionDateIso}` : undefined,
+      task.actionNote ? `Další krok / poznámka: ${task.actionNote}` : undefined,
+      task.internalSheetNote ? `Interní poznámka: ${task.internalSheetNote}` : undefined,
       task.orderCode ? `Objednávka: ${task.orderCode}` : undefined,
       task.contactPerson ? `Kontakt: ${task.contactPerson}` : undefined,
-      task.contactDetail ? `Spojení: ${task.contactDetail}` : undefined,
-    ].filter(Boolean).join(' · ');
+      effectiveContactDetail ? `Spojení: ${effectiveContactDetail}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · ');
 
     const metadata = {
       source: 'GOOGLE_SHEETS_SALES',
+      sheetSource: task.sheetSource || 'ORDERS',
       sheetRow: task.sheetRowIndex,
       period: task.period,
       salespersonCode: task.salespersonCode,
@@ -719,30 +1643,85 @@ export async function syncGoogleSalesToCrm(
       hasOffer: Boolean(task.hasOffer),
       orderCode: task.orderCode,
       contactRaw: task.contactPerson,
-      contactDetail: task.contactDetail,
+      contactDetail: effectiveContactDetail,
+      nextActionRaw: task.nextActionRaw || null,
+      nextActionDate: nextActionDateIso,
+      actionNote: task.actionNote || null,
+      internalSheetNote: task.internalSheetNote || null,
       checklist: task.checklist,
+      staleFromSheet: false,
       lastSyncedAt: new Date().toISOString(),
     };
 
-    let existingOrder = await client.crmOrder.findFirst({
-      where: {
-        organizationId,
-        clientOrderCode: task.sheetKey,
-      },
-    });
+    const codePrefix = isLead ? 'gsheet_lead_' : 'gsheet_sales_';
 
-    if (!existingOrder) {
-      // Fallback: check matching client + title if row moved
-      existingOrder = await client.crmOrder.findFirst({
-        where: {
-          organizationId,
-          clientId: clientRow.id,
-          title: orderTitle,
-        },
-      });
+    // 3a. Exact sheetKey match
+    let existingOrder = canBatchPreload
+      ? ordersByCode.get(task.sheetKey) || null
+      : await client.crmOrder.findFirst({
+          where: {
+            organizationId,
+            clientOrderCode: task.sheetKey,
+          },
+        });
+    if (existingOrder && matchedOrderIds.has(existingOrder.id)) {
+      existingOrder = null;
     }
 
+    // 3b. Fallback: exact client + title match
+    if (!existingOrder) {
+      const byTitle = canBatchPreload
+        ? (ordersByClientId.get(clientRow.id) || []).find(
+            (o) => o.title === orderTitle && !matchedOrderIds.has(o.id)
+          ) || null
+        : await client.crmOrder.findFirst({
+            where: {
+              organizationId,
+              clientId: clientRow.id,
+              title: orderTitle,
+            },
+          });
+      if (byTitle && !matchedOrderIds.has(byTitle.id)) {
+        existingOrder = byTitle;
+      }
+    }
+
+    // 3c. Row-shift / carrier-fill resilience: match unclaimed gsheet_* order for same client & compatible carrier
+    if (!existingOrder && canQueryManyOrders) {
+      const candidates = canBatchPreload
+        ? (ordersByClientId.get(clientRow.id) || []).filter((o) =>
+            o.clientOrderCode?.startsWith(codePrefix)
+          )
+        : await client.crmOrder.findMany({
+            where: {
+              organizationId,
+              clientId: clientRow.id,
+              clientOrderCode: { startsWith: codePrefix },
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+      const unclaimed = candidates.filter((c) => !matchedOrderIds.has(c.id));
+      const matchedByCarrier = unclaimed.find((c) => {
+        try {
+          const m = c.internalNote ? (JSON.parse(c.internalNote) as Record<string, unknown>) : {};
+          const prevCarrier = typeof m.rawCarrier === 'string' ? m.rawCarrier.trim().toUpperCase() : '';
+          const nextCarrier = task.carrierTypeRaw.trim().toUpperCase();
+          return prevCarrier === nextCarrier || !prevCarrier || !nextCarrier;
+        } catch {
+          return false;
+        }
+      });
+      if (matchedByCarrier) {
+        existingOrder = matchedByCarrier;
+      }
+    }
+
+    let syncedOrderId: string;
+
     if (existingOrder) {
+      matchedOrderIds.add(existingOrder.id);
+      syncedOrderId = existingOrder.id;
+
       let prevMeta: Record<string, unknown> = {};
       try {
         prevMeta = existingOrder.internalNote ? JSON.parse(existingOrder.internalNote) : {};
@@ -751,11 +1730,19 @@ export async function syncGoogleSalesToCrm(
       }
 
       const isUnchanged =
+        existingOrder.clientOrderCode === task.sheetKey &&
         existingOrder.status === task.computedStatus &&
         existingOrder.projectType === task.projectType &&
         existingOrder.title === orderTitle &&
+        existingOrder.note === orderNote &&
         existingOrder.assignedUserId === (assignedUserId || existingOrder.assignedUserId) &&
         prevMeta.salespersonCode === metadata.salespersonCode &&
+        prevMeta.sheetSource === metadata.sheetSource &&
+        prevMeta.carrierTypeLabel === metadata.carrierTypeLabel &&
+        prevMeta.nextActionDate === metadata.nextActionDate &&
+        prevMeta.actionNote === metadata.actionNote &&
+        prevMeta.internalSheetNote === metadata.internalSheetNote &&
+        prevMeta.staleFromSheet === false &&
         JSON.stringify(prevMeta.checklist) === JSON.stringify(metadata.checklist) &&
         prevMeta.campaignConfirmed === metadata.campaignConfirmed &&
         prevMeta.isCompletedOrder === metadata.isCompletedOrder &&
@@ -773,40 +1760,41 @@ export async function syncGoogleSalesToCrm(
           carrierTypeLabel: task.carrierTypeLabel,
           status: existingOrder.status,
           isConfirmed: task.isCampaignConfirmed,
+          isLead,
           dateFrom: existingOrder.dateFrom?.toISOString() || null,
           dateTo: existingOrder.dateTo?.toISOString() || null,
         });
-        continue;
+      } else {
+        const updated = await client.crmOrder.update({
+          where: { id: existingOrder.id },
+          data: {
+            clientOrderCode: task.sheetKey,
+            title: orderTitle,
+            projectType: task.projectType,
+            status: task.computedStatus,
+            dateFrom: task.dateFrom || undefined,
+            dateTo: task.dateTo || undefined,
+            assignedUserId: assignedUserId || existingOrder.assignedUserId || undefined,
+            contactId: contactRow?.id || existingOrder.contactId || undefined,
+            note: orderNote,
+            internalNote: JSON.stringify(metadata),
+          },
+        });
+
+        updatedOrdersCount++;
+        syncedOrders.push({
+          id: updated.id,
+          orderNumber: updated.orderNumber,
+          clientName: task.clientName,
+          salesperson: task.salespersonName,
+          carrierTypeLabel: task.carrierTypeLabel,
+          status: updated.status,
+          isConfirmed: task.isCampaignConfirmed,
+          isLead,
+          dateFrom: updated.dateFrom?.toISOString() || null,
+          dateTo: updated.dateTo?.toISOString() || null,
+        });
       }
-
-      const updated = await client.crmOrder.update({
-        where: { id: existingOrder.id },
-        data: {
-          clientOrderCode: task.sheetKey,
-          title: orderTitle,
-          projectType: task.projectType,
-          status: task.computedStatus,
-          dateFrom: task.dateFrom || undefined,
-          dateTo: task.dateTo || undefined,
-          assignedUserId: assignedUserId || existingOrder.assignedUserId || undefined,
-          contactId: contactRow?.id || existingOrder.contactId || undefined,
-          note: orderNote,
-          internalNote: JSON.stringify(metadata),
-        },
-      });
-
-      updatedOrdersCount++;
-      syncedOrders.push({
-        id: updated.id,
-        orderNumber: updated.orderNumber,
-        clientName: task.clientName,
-        salesperson: task.salespersonName,
-        carrierTypeLabel: task.carrierTypeLabel,
-        status: updated.status,
-        isConfirmed: task.isCampaignConfirmed,
-        dateFrom: updated.dateFrom?.toISOString() || null,
-        dateTo: updated.dateTo?.toISOString() || null,
-      });
     } else {
       const year = task.dateFrom ? task.dateFrom.getUTCFullYear() : new Date().getUTCFullYear();
       const latestOrder = await client.crmOrder.findFirst({
@@ -834,6 +1822,8 @@ export async function syncGoogleSalesToCrm(
         },
       });
 
+      matchedOrderIds.add(created.id);
+      syncedOrderId = created.id;
       createdOrdersCount++;
       syncedOrders.push({
         id: created.id,
@@ -843,9 +1833,109 @@ export async function syncGoogleSalesToCrm(
         carrierTypeLabel: task.carrierTypeLabel,
         status: created.status,
         isConfirmed: task.isCampaignConfirmed,
+        isLead,
         dateFrom: created.dateFrom?.toISOString() || null,
         dateTo: created.dateTo?.toISOString() || null,
       });
+    }
+
+    // 4. Sync salesperson follow-up CrmTask when Další Akční krok termín (or LEADY actionNote) is present
+    const shouldSyncFollowUp = Boolean(task.nextActionDate || (isLead && task.actionNote));
+    const shouldCloseFollowUp = Boolean(task.isCompletedOrder || task.computedStatus === 'CANCELLED');
+    if ((shouldSyncFollowUp || shouldCloseFollowUp) && assignedUserId) {
+      const parsedPeriodDate = parseCzechDateShortOrFull(task.period, defaultYear);
+      const effectiveDueDate = task.nextActionDate || parsedPeriodDate || new Date();
+      const cleanActionSnippet = task.actionNote
+        ? task.actionNote.replace(/^[-–•\s]+/, '').slice(0, 80)
+        : isLead
+        ? 'Oslovit potenciálního klienta'
+        : 'Navázat na rozjednanou zakázku';
+      const taskSynced = await upsertFollowUpCrmTask({
+        markerKey: task.sheetKey,
+        clientId: clientRow.id,
+        contactId: contactRow?.id || null,
+        crmOrderId: syncedOrderId,
+        assignedUserId,
+        title: `${isLead ? 'Lead' : 'Akční krok'}: ${task.clientName} – ${cleanActionSnippet}`,
+        description: [
+          `Zdroj: Google Tabulka obchodníků (${isLead ? 'LEADY' : 'ZAKÁZKY'})`,
+          task.actionNote ? `Poznámka / další krok: ${task.actionNote}` : undefined,
+          task.internalSheetNote ? `Doplňující poznámka: ${task.internalSheetNote}` : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        dueDate: effectiveDueDate,
+        taskType: task.hasOffer || task.isCampaignConfirmed ? 'CALL_CLIENT' : 'PREPARE_OFFER',
+        shouldClose: shouldCloseFollowUp,
+      });
+      if (taskSynced) syncedTasksCount++;
+    }
+  }
+
+  // 5. Reconcile stale gsheet_sales_* / gsheet_lead_* mirror rows removed or shifted in full workbook sync
+  if (
+    isFullWorkbookSync &&
+    canQueryManyOrders &&
+    typeof (client.crmOrder as { delete?: unknown }).delete === 'function'
+  ) {
+    const allExistingGsheetOrders = await client.crmOrder.findMany({
+      where: {
+        organizationId,
+        OR: [
+          { clientOrderCode: { startsWith: 'gsheet_sales_' } },
+          { clientOrderCode: { startsWith: 'gsheet_lead_' } },
+        ],
+      },
+      select: {
+        id: true,
+        offerId: true,
+        internalNote: true,
+        _count: {
+          select: {
+            workOrders: true,
+            clientInvoices: true,
+            realizations: true,
+            documents: true,
+          },
+        },
+      },
+    });
+
+    for (const orphan of allExistingGsheetOrders) {
+      if (matchedOrderIds.has(orphan.id)) continue;
+
+      const hasOperationalLinks =
+        Boolean(orphan.offerId) ||
+        orphan._count.workOrders > 0 ||
+        orphan._count.clientInvoices > 0 ||
+        orphan._count.realizations > 0 ||
+        orphan._count.documents > 0;
+
+      if (!hasOperationalLinks) {
+        if (canSyncCrmTasks && typeof (client.crmTask as { deleteMany?: unknown }).deleteMany === 'function') {
+          await client.crmTask.deleteMany({
+            where: { organizationId, crmOrderId: orphan.id, status: { not: 'DONE' } },
+          });
+        }
+        await client.crmOrder.delete({ where: { id: orphan.id } });
+        removedStaleOrdersCount++;
+      } else {
+        let prevMeta: Record<string, unknown> = {};
+        try {
+          prevMeta = orphan.internalNote ? JSON.parse(orphan.internalNote) : {};
+        } catch {
+          prevMeta = {};
+        }
+        if (prevMeta.staleFromSheet !== true) {
+          await client.crmOrder.update({
+            where: { id: orphan.id },
+            data: {
+              internalNote: JSON.stringify({ ...prevMeta, staleFromSheet: true }),
+            },
+          });
+          removedStaleOrdersCount++;
+        }
+      }
     }
   }
 
@@ -871,11 +1961,19 @@ export async function syncGoogleSalesToCrm(
             ...existingDefaults,
             googleSalesSheetSync: {
               lastSyncAt,
-              totalParsed: tasks.length,
+              sheetNames,
+              totalParsed: allOrderAndLeadTasks.length,
+              ordersParsedCount: ordersRows?.length ?? 0,
+              leadsParsedCount: leadsRows.length,
+              crmClientsParsedCount: crmRows.length,
+              crmBySalesperson,
               createdOrdersCount,
               updatedOrdersCount,
               skippedOrdersCount,
+              removedStaleOrdersCount,
               createdClientsCount,
+              updatedCrmClientsCount,
+              syncedTasksCount,
             },
           } as Prisma.InputJsonValue,
         },
@@ -887,11 +1985,18 @@ export async function syncGoogleSalesToCrm(
 
   return {
     success: true,
-    totalParsed: tasks.length,
+    totalParsed: allOrderAndLeadTasks.length,
+    ordersParsedCount: ordersRows?.length ?? 0,
+    leadsParsedCount: leadsRows.length,
+    crmClientsParsedCount: crmRows.length,
+    sheetNames,
     createdOrdersCount,
     updatedOrdersCount,
     skippedOrdersCount,
+    removedStaleOrdersCount,
     createdClientsCount,
+    updatedCrmClientsCount,
+    syncedTasksCount,
     lastSyncAt,
     orders: syncedOrders,
   };
@@ -910,6 +2015,8 @@ export type SalespersonCrmSummary = {
   name: string;
   userId: string | null;
   totalOrdersCount: number;
+  leadsCount: number;
+  crmClientsCount: number;
   confirmedCampaignsCount: number;
   inRealizationCount: number;
   completedCount: number;
@@ -918,6 +2025,8 @@ export type SalespersonCrmSummary = {
     id: string;
     orderNumber: string;
     title: string;
+    isLead?: boolean;
+    sheetSource?: SalesSheetSource;
     clientId?: string;
     offerId?: string | null;
     href?: string;
@@ -926,12 +2035,16 @@ export type SalespersonCrmSummary = {
     carrierTypeLabel: string;
     rawCarrier?: string | null;
     period: string;
+    periodLabel?: string;
     isConfirmed: boolean;
     isCompletedOrder?: boolean;
     hasOffer?: boolean;
     orderCode?: string | null;
     contactPerson?: string | null;
     contactDetail?: string | null;
+    nextActionDateStr?: string | null;
+    actionNote?: string | null;
+    internalSheetNote?: string | null;
     dateFromStr: string | null;
     dateToStr: string | null;
     status: CrmOrderStatus;
@@ -945,7 +2058,10 @@ export type SalespersonCrmSummary = {
 
 export type GoogleSalesSheetSummary = {
   lastSyncAt: string | null;
+  sheetNames?: string[];
   totalOrders: number;
+  totalLeads: number;
+  totalCrmClients: number;
   confirmedCampaigns: number;
   inRealizationCampaigns: number;
   completedCampaigns: number;
@@ -962,14 +2078,17 @@ export async function getGoogleSalesSheetSummary(
     client.crmOrder.findMany({
       where: {
         organizationId,
-        clientOrderCode: { startsWith: 'gsheet_sales_' },
+        OR: [
+          { clientOrderCode: { startsWith: 'gsheet_sales_' } },
+          { clientOrderCode: { startsWith: 'gsheet_lead_' } },
+        ],
       },
       include: {
         client: { select: { name: true, contactPerson: true, email: true, phone: true } },
         assignedUser: { select: { id: true, name: true, email: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 150,
+      take: 250,
     }),
     typeof (client as { offer?: { findMany?: unknown } }).offer?.findMany === 'function'
       ? client.offer.findMany({
@@ -981,6 +2100,39 @@ export async function getGoogleSalesSheetSummary(
       : Promise.resolve([] as Array<{ id: string; title: string; clientId: string }>),
   ]);
 
+  let lastSyncAt: string | null = null;
+  let sheetNames: string[] = [];
+  let crmBySalesperson: Record<string, number> = {};
+  let totalCrmClients = 0;
+
+  if ('organization' in client && client.organization) {
+    try {
+      const orgRow = await client.organization.findUnique({
+        where: { id: organizationId },
+        select: { plannerDefaults: true },
+      });
+      const defs = (orgRow?.plannerDefaults as Record<string, unknown> | null) || {};
+      const syncMeta = defs.googleSalesSheetSync as Record<string, unknown> | undefined;
+      if (typeof syncMeta?.lastSyncAt === 'string') {
+        lastSyncAt = syncMeta.lastSyncAt;
+      }
+      if (Array.isArray(syncMeta?.sheetNames)) {
+        sheetNames = syncMeta.sheetNames.filter((x): x is string => typeof x === 'string');
+      }
+      if (syncMeta?.crmBySalesperson && typeof syncMeta.crmBySalesperson === 'object') {
+        crmBySalesperson = syncMeta.crmBySalesperson as Record<string, number>;
+        totalCrmClients = Object.values(crmBySalesperson).reduce(
+          (acc, v) => acc + (typeof v === 'number' ? v : 0),
+          0
+        );
+      } else if (typeof syncMeta?.crmClientsParsedCount === 'number') {
+        totalCrmClients = syncMeta.crmClientsParsedCount;
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
   const bySalesperson: Record<string, SalespersonCrmSummary> = {};
 
   // Initialize canonical salespeople so each real person has exactly ONE card
@@ -991,6 +2143,8 @@ export async function getGoogleSalesSheetSummary(
       name: sp.name,
       userId: null,
       totalOrdersCount: 0,
+      leadsCount: 0,
+      crmClientsCount: crmBySalesperson[sp.code] || 0,
       confirmedCampaignsCount: 0,
       inRealizationCount: 0,
       completedCount: 0,
@@ -1000,6 +2154,7 @@ export async function getGoogleSalesSheetSummary(
   }
 
   let totalOrders = 0;
+  let totalLeads = 0;
   let confirmedCampaigns = 0;
   let inRealizationCampaigns = 0;
   let completedCampaigns = 0;
@@ -1017,6 +2172,16 @@ export async function getGoogleSalesSheetSummary(
       meta = {};
     }
 
+    if (meta.staleFromSheet === true) {
+      continue;
+    }
+
+    const sheetSource: SalesSheetSource =
+      meta.sheetSource === 'LEADS' || o.clientOrderCode?.startsWith('gsheet_lead_')
+        ? 'LEADS'
+        : 'ORDERS';
+    const isLead = sheetSource === 'LEADS';
+
     const rawSpKey =
       (typeof meta.salespersonCode === 'string' && meta.salespersonCode) ||
       (typeof meta.rawSalesperson === 'string' && meta.rawSalesperson) ||
@@ -1029,21 +2194,25 @@ export async function getGoogleSalesSheetSummary(
     const spDisplayCode = spInfo.displayCode;
     const spName = spInfo.name;
     const chk = (meta.checklist && typeof meta.checklist === 'object' ? meta.checklist : {}) as Record<string, boolean>;
+    const isCancelled = o.status === 'CANCELLED';
     const isCompletedOrder =
-      Boolean(meta.isCompletedOrder) ||
-      Boolean(chk.hotovaZakazka) ||
-      Boolean(chk.odeslFakt) ||
-      o.status === 'COMPLETED';
+      !isCancelled &&
+      (Boolean(meta.isCompletedOrder) ||
+        Boolean(chk.hotovaZakazka) ||
+        Boolean(chk.odeslFakt) ||
+        o.status === 'COMPLETED');
     const hasOffer = Boolean(meta.hasOffer) || Boolean(chk.nabidka);
     const orderCode = typeof meta.orderCode === 'string' && meta.orderCode.trim() ? meta.orderCode.trim() : null;
     const isConfirmed =
-      Boolean(meta.campaignConfirmed) ||
-      isCompletedOrder ||
-      o.status === 'CONFIRMED' ||
-      o.status === 'READY_FOR_PRODUCTION' ||
-      o.status === 'IN_REALIZATION' ||
-      o.status === 'COMPLETED';
+      !isCancelled &&
+      (Boolean(meta.campaignConfirmed) ||
+        isCompletedOrder ||
+        o.status === 'CONFIRMED' ||
+        o.status === 'READY_FOR_PRODUCTION' ||
+        o.status === 'IN_REALIZATION' ||
+        o.status === 'COMPLETED');
     const period = typeof meta.period === 'string' ? meta.period : '';
+    const periodLabel = formatSalesPeriodLabel(period);
     const carrierTypeLabel = typeof meta.carrierTypeLabel === 'string' ? meta.carrierTypeLabel : 'Media';
     const rawCarrier = typeof meta.rawCarrier === 'string' && meta.rawCarrier.trim() ? meta.rawCarrier.trim() : null;
     const contactPerson =
@@ -1055,6 +2224,14 @@ export async function getGoogleSalesSheetSummary(
       o.client?.email ||
       o.client?.phone ||
       null;
+    const nextActionDateStr =
+      typeof meta.nextActionDate === 'string' && meta.nextActionDate.trim() ? meta.nextActionDate.trim() : null;
+    const actionNote =
+      typeof meta.actionNote === 'string' && meta.actionNote.trim() ? meta.actionNote.trim() : null;
+    const internalSheetNote =
+      typeof meta.internalSheetNote === 'string' && meta.internalSheetNote.trim()
+        ? meta.internalSheetNote.trim()
+        : null;
 
     if (!bySalesperson[spCode]) {
       bySalesperson[spCode] = {
@@ -1063,6 +2240,8 @@ export async function getGoogleSalesSheetSummary(
         name: spName,
         userId: o.assignedUserId,
         totalOrdersCount: 0,
+        leadsCount: 0,
+        crmClientsCount: crmBySalesperson[spCode] || 0,
         confirmedCampaignsCount: 0,
         inRealizationCount: 0,
         completedCount: 0,
@@ -1075,22 +2254,27 @@ export async function getGoogleSalesSheetSummary(
       bySalesperson[spCode].userId = o.assignedUserId;
     }
 
-    totalOrders++;
-    bySalesperson[spCode].totalOrdersCount++;
-
-    if (isConfirmed) {
-      confirmedCampaigns++;
-      bySalesperson[spCode].confirmedCampaignsCount++;
+    if (isLead) {
+      totalLeads++;
+      bySalesperson[spCode].leadsCount++;
     } else {
-      bySalesperson[spCode].pipelineCount++;
-    }
+      totalOrders++;
+      bySalesperson[spCode].totalOrdersCount++;
 
-    if (isCompletedOrder) {
-      completedCampaigns++;
-      bySalesperson[spCode].completedCount++;
-    } else if (o.status === 'IN_REALIZATION' || o.status === 'READY_FOR_PRODUCTION') {
-      inRealizationCampaigns++;
-      bySalesperson[spCode].inRealizationCount++;
+      if (isConfirmed) {
+        confirmedCampaigns++;
+        bySalesperson[spCode].confirmedCampaignsCount++;
+      } else if (!isCancelled) {
+        bySalesperson[spCode].pipelineCount++;
+      }
+
+      if (isCompletedOrder) {
+        completedCampaigns++;
+        bySalesperson[spCode].completedCount++;
+      } else if (o.status === 'IN_REALIZATION' || o.status === 'READY_FOR_PRODUCTION') {
+        inRealizationCampaigns++;
+        bySalesperson[spCode].inRealizationCount++;
+      }
     }
 
     // Build checklist progress snippet e.g. "Plán ✓ | Tisk ✓ | Instalace"
@@ -1102,12 +2286,16 @@ export async function getGoogleSalesSheetSummary(
     if (chk.instalace) progressPills.push('Instalace');
     if (chk.nahranaFtd || chk.odeslFtd) progressPills.push('FTD');
     if (chk.odeslFakt || chk.fakturace) progressPills.push('Faktura');
-    const checklistProgress = progressPills.length
+    const checklistProgress = isCancelled
+      ? 'Zrušeno klientem'
+      : progressPills.length
       ? progressPills.join(' · ')
       : isConfirmed
       ? 'Potvrzeno'
       : hasOffer
       ? 'Nabídka odeslána'
+      : isLead
+      ? 'Potenciální zakázka (Lead)'
       : 'Rozpracováno';
 
     const rawSteps = [
@@ -1139,13 +2327,13 @@ export async function getGoogleSalesSheetSummary(
       {
         key: 'invoice',
         label: 'FTD & Faktura',
-        done: Boolean(chk.odeslFakt || chk.fakturace || isCompletedOrder),
+        done: Boolean(chk.odeslFakt || (chk.fakturace && chk.odeslFtd) || isCompletedOrder),
       },
     ];
 
     let foundFirstUndone = false;
     const workflowSteps: SalesOrderWorkflowStep[] = rawSteps.map((s) => {
-      if (!s.done && !foundFirstUndone) {
+      if (!isCancelled && !s.done && !foundFirstUndone) {
         foundFirstUndone = true;
         return { ...s, active: true };
       }
@@ -1155,28 +2343,46 @@ export async function getGoogleSalesSheetSummary(
     const doneStepsCount = workflowSteps.filter((s) => s.done).length;
     const progressPct = isCompletedOrder
       ? 100
+      : isCancelled
+      ? 0
       : Math.max(10, Math.round((doneStepsCount / workflowSteps.length) * 100));
 
-    let currentStageLabel = 'Rozpracováno';
-    let nextActionLabel = 'Odeslat nabídku a domluvit kampaň';
-    if (isCompletedOrder) {
+    let currentStageLabel = isLead ? 'Lead · Potenciální' : 'Rozpracováno';
+    let nextActionLabel = actionNote
+      ? actionNote.replace(/^[-–•\s]+/, '')
+      : isLead
+      ? 'Oslovit lead a představit nabídku'
+      : 'Odeslat nabídku a domluvit kampaň';
+
+    if (isCancelled) {
+      currentStageLabel = 'Zrušeno poptávajícím';
+      nextActionLabel = actionNote || 'Poptávka zrušena';
+    } else if (isCompletedOrder) {
       currentStageLabel = 'Hotová zakázka';
       nextActionLabel = 'Dokončeno ✓';
-    } else if (chk.instalace) {
+    } else if (chk.instalace || chk.nahranaFtd || chk.odeslFtd) {
       currentStageLabel = 'Po montáži';
-      nextActionLabel = chk.nahranaFtd ? 'Odeslat FTD a vystavit fakturu' : 'Nahrát fotodokumentaci (FTD) a fakturovat';
+      if (chk.odeslFtd && !chk.odeslFakt) {
+        nextActionLabel = chk.fakturace ? 'Odeslat fakturu klientovi' : 'Vystavit a odeslat fakturu klientovi';
+      } else {
+        nextActionLabel = chk.nahranaFtd
+          ? 'Odeslat FTD klientovi a fakturovat'
+          : 'Nahrát fotodokumentaci (FTD) na disk a fakturovat';
+      }
     } else if (chk.vytisteno) {
       currentStageLabel = 'Vytištěno';
       nextActionLabel = 'Provést instalaci v terénu';
     } else if (chk.grafikaDoTisku || chk.grafikaOdKlienta) {
-      currentStageLabel = 'Grafika v přípravě';
+      currentStageLabel = chk.grafikaDoTisku ? 'Grafika v tisku' : 'Grafika od klienta';
       nextActionLabel = chk.grafikaDoTisku ? 'Potvrdit vytištění' : 'Předat grafiku do tisku';
     } else if (isConfirmed) {
       currentStageLabel = 'Potvrzená kampaň';
       nextActionLabel = !chk.planPrace ? 'Zapsat do Plánu práce a založit FTD' : 'Získat grafiku od klienta';
     } else if (hasOffer) {
       currentStageLabel = 'Nabídka odeslána';
-      nextActionLabel = 'Čeká na potvrzení klienta a termín kampaně';
+      if (!actionNote) {
+        nextActionLabel = 'Čeká na potvrzení klienta a termín kampaně';
+      }
     }
 
     const clientNameNorm = clientNameRaw.trim().toLowerCase();
@@ -1195,6 +2401,8 @@ export async function getGoogleSalesSheetSummary(
       id: o.id,
       orderNumber: o.orderNumber,
       title: o.title,
+      isLead,
+      sheetSource,
       clientId: o.clientId,
       offerId: matchedOfferId,
       href,
@@ -1203,12 +2411,16 @@ export async function getGoogleSalesSheetSummary(
       carrierTypeLabel,
       rawCarrier,
       period,
+      periodLabel,
       isConfirmed,
       isCompletedOrder,
       hasOffer,
       orderCode,
       contactPerson,
       contactDetail,
+      nextActionDateStr,
+      actionNote,
+      internalSheetNote,
       dateFromStr: o.dateFrom ? o.dateFrom.toISOString().slice(0, 10) : null,
       dateToStr: o.dateTo ? o.dateTo.toISOString().slice(0, 10) : null,
       status: isCompletedOrder ? 'COMPLETED' : o.status,
@@ -1220,27 +2432,12 @@ export async function getGoogleSalesSheetSummary(
     });
   }
 
-  // Get lastSyncAt from plannerDefaults
-  let lastSyncAt: string | null = null;
-  if ('organization' in client && client.organization) {
-    try {
-      const orgRow = await client.organization.findUnique({
-        where: { id: organizationId },
-        select: { plannerDefaults: true },
-      });
-      const defs = (orgRow?.plannerDefaults as Record<string, unknown> | null) || {};
-      const syncMeta = defs.googleSalesSheetSync as Record<string, unknown> | undefined;
-      if (typeof syncMeta?.lastSyncAt === 'string') {
-        lastSyncAt = syncMeta.lastSyncAt;
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
   return {
     lastSyncAt,
+    sheetNames,
     totalOrders,
+    totalLeads,
+    totalCrmClients,
     confirmedCampaigns,
     inRealizationCampaigns,
     completedCampaigns,
