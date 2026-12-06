@@ -11,6 +11,7 @@ import { isSeePointOrganization } from '@/lib/work/google-sheets-sync';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+export const maxDuration = 120;
 
 export async function GET() {
   try {
@@ -89,11 +90,22 @@ export async function POST(request: Request) {
 
     const summary = await getGoogleSalesSheetSummary(organizationId);
 
+    const extraParts: string[] = [];
+    if ((result.leadsParsedCount ?? 0) > 0) {
+      extraParts.push(`${result.leadsParsedCount} leadů`);
+    }
+    if ((result.crmClientsParsedCount ?? 0) > 0) {
+      extraParts.push(`${result.crmClientsParsedCount} firem z listu CRM`);
+    }
+    if ((result.removedStaleOrdersCount ?? 0) > 0) {
+      extraParts.push(`${result.removedStaleOrdersCount} duplicit vyčištěno`);
+    }
+
     return NextResponse.json({
       ok: true,
       ...result,
       summary,
-      message: `Synchronizace obchodníků dokončena: ${result.createdOrdersCount} nových zakázek, ${result.updatedOrdersCount} aktualizováno, ${result.createdClientsCount} nových klientů ze ${result.totalParsed} řádků tabulky.`,
+      message: `Synchronizace všech listů dokončena: ${result.ordersParsedCount ?? result.totalParsed} zakázek (${result.createdOrdersCount} nových, ${result.updatedOrdersCount} upraveno)${extraParts.length ? `, ${extraParts.join(', ')}` : ''}, ${result.createdClientsCount} nových klientů.`,
     });
   } catch (error: unknown) {
     const err = error as Error;

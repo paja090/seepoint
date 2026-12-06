@@ -402,16 +402,21 @@ export async function generateAiOwnerDigest(params: {
     .join('\n');
 
   const salesSheetContext =
-    params.salesSheet && params.salesSheet.totalOrders > 0
-      ? `ZAKÁZKY OBCHODNÍKŮ (CENTRÁLNÍ TABULKA):\n` +
-        `- Celkem: ${params.salesSheet.totalOrders} zakázek (${params.salesSheet.confirmedCampaigns} potvrzených, ${params.salesSheet.inRealizationCampaigns} v realizaci).\n` +
+    params.salesSheet && (params.salesSheet.totalOrders > 0 || (params.salesSheet.totalLeads ?? 0) > 0)
+      ? `ZAKÁZKY, LEADY A CRM OBCHODNÍKŮ (CENTRÁLNÍ TABULKA):\n` +
+        `- Celkem: ${params.salesSheet.totalOrders} zakázek (${params.salesSheet.confirmedCampaigns} potvrzených, ${params.salesSheet.inRealizationCampaigns} v realizaci), ${params.salesSheet.totalLeads ?? 0} leadů, ${params.salesSheet.totalCrmClients ?? 0} firem v listu CRM.\n` +
         Object.values(params.salesSheet.bySalesperson)
-          .filter((sp) => sp.totalOrdersCount > 0)
+          .filter((sp) => sp.totalOrdersCount > 0 || (sp.leadsCount ?? 0) > 0)
           .map(
             (sp) =>
-              `  * ${sp.name} (${sp.displayCode || sp.code}): ${sp.totalOrdersCount} zakázek (${sp.confirmedCampaignsCount} potvrzeno, ${sp.inRealizationCount} v realizaci). Kampaně: ${sp.activeOrders
+              `  * ${sp.name} (${sp.displayCode || sp.code}): ${sp.totalOrdersCount} zakázek (${sp.confirmedCampaignsCount} potvrzeno, ${sp.inRealizationCount} v realizaci), ${sp.leadsCount ?? 0} leadů. Položky: ${sp.activeOrders
                 .slice(0, 3)
-                .map((o) => `${o.clientName} [${o.carrierTypeLabel}, postup: ${o.checklistProgress}]`)
+                .map(
+                  (o) =>
+                    `${o.clientName} [${o.carrierTypeLabel}, postup: ${o.checklistProgress}${
+                      o.actionNote ? `, krok: ${o.actionNote}` : ''
+                    }]`
+                )
                 .join(', ')}`
           )
           .join('\n')

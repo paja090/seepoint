@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Prisma } from '@prisma/client';
+import ExcelJS from 'exceljs';
 import {
   CANONICAL_SALESPEOPLE,
   KNOWN_SALESPEOPLE,
+  toGoogleSalesSheetsXlsxUrl,
+  formatSalesPeriodLabel,
   resolveCanonicalSalesperson,
   resolveSalesProjectType,
   parseCampaignDates,
   parseContactDetails,
   parseGoogleSalesSheetCsv,
+  parseGoogleSalesWorkbookXlsx,
   syncGoogleSalesToCrm,
   getGoogleSalesSheetSummary,
 } from '../lib/sales/google-sales-sync';
@@ -345,3 +349,173 @@ test('sanitizeOwnerEmailDigestSettings defaults enabled to true with Marek Kone�
   assert.equal(seepointDisabled.enabled, false);
   assert.ok(seepointDisabled.customRecipients.includes('marek.konecny@seepoint.cz'));
 });
+
+test('toGoogleSalesSheetsXlsxUrl strips gid parameter so all worksheets export together', () => {
+  const csvWithGid =
+    'https://docs.google.com/spreadsheets/d/1AdXE894895FfDlkhvp_HMs31x1Te2ZAeZbjZZW9DEKo/export?format=csv&gid=311603038';
+  assert.equal(
+    toGoogleSalesSheetsXlsxUrl(csvWithGid),
+    'https://docs.google.com/spreadsheets/d/1AdXE894895FfDlkhvp_HMs31x1Te2ZAeZbjZZW9DEKo/export?format=xlsx'
+  );
+
+  const editWithGid =
+    'https://docs.google.com/spreadsheets/d/1AdXE894895FfDlkhvp_HMs31x1Te2ZAeZbjZZW9DEKo/edit?gid=311603038#gid=311603038';
+  assert.equal(
+    toGoogleSalesSheetsXlsxUrl(editWithGid),
+    'https://docs.google.com/spreadsheets/d/1AdXE894895FfDlkhvp_HMs31x1Te2ZAeZbjZZW9DEKo/export?format=xlsx'
+  );
+
+  assert.equal(formatSalesPeriodLabel('1.11.2026'), 'listopad 2026');
+  assert.equal(formatSalesPeriodLabel('1.12.2026'), 'prosinec 2026');
+  assert.equal(formatSalesPeriodLabel('jaro 2026'), 'jaro 2026');
+});
+
+test('resolveSalesProjectType resolves multi-carrier combinations to COMBINED and parses updated column headers', () => {
+  assert.deepEqual(resolveSalesProjectType('PL, CP'), {
+    projectType: 'COMBINED',
+    label: 'Promo Lavička + City Poster (PL, CP)',
+  });
+  assert.deepEqual(resolveSalesProjectType('CP, PL, T'), {
+    projectType: 'COMBINED',
+    label: 'City Poster + Promo Lavička + Tower (CP, PL, T)',
+  });
+
+  // Test new live column headers (POTV. KAMPAŇ, GG Klient, GG v tisku, FTD DISK, FTD KLIENT, FAKT KLIENT, Další Akční krok termín, POZNAMKA / další krok, PPOZNÁMKA)
+  const newHeaderCsv = [
+    'OBCHODNÍK,OBDOBÍ,Další Akční krok termín,KLIENT,POZNAMKA / další krok,HOTOVÁ ZAKÁZKA,TYP ZAKÁZKY,NAB - Nabídka,POTV. KAMPAŇ,OBJ - OBJEDNÁVKA,OD - TERMÍN KAMPANĚ OD,DO - TERMÍN KAMPANĚ DO,PP - Plán práce,složka FTD,GG Klient,GG v tisku,GG vytištěno,INST - Instalace,FTD DISK,FAKTURACE,FTD KLIENT,FAKT KLIENT,KONTAKTNÍ OSOBA,KONTAKT NA OSOBU,PPOZNÁMKA',
+    'MM,1.11.2026,,Oktagon,,FALSE,"CP, T",TRUE,TRUE,PŘIJATÁ,7.12.2026,7.3.2027,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE,Adrián Kopecký,adrian.kopecky@oktagonmma.com,"Teď jen Towery, doplnit o nabídku"',
+    'MM,1.11.2026,,ERUNI,,FALSE,"CP, PL, T",TRUE,TRUE,BEZ OBJEDNÁVKY,1.12.2026,30.1.2027,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,TRUE,FALSE,Gabriela Gaubová,gaubova@edulogic.cz,',
+    'M,1.12.2026,7.12.2026,BB - 1 kvartal,- připravit nabidku,FALSE,,FALSE,FALSE,,,,,,,,,,,,,,',
+  ].join('\n');
+
+  const parsed = parseGoogleSalesSheetCsv(newHeaderCsv, 2026);
+  assert.equal(parsed.length, 3);
+
+  // Oktagon: POTV. KAMPAŇ=TRUE, GG Klient=TRUE, GG v tisku=TRUE -> READY_FOR_PRODUCTION & COMBINED
+  assert.equal(parsed[0].clientName, 'Oktagon');
+  assert.equal(parsed[0].projectType, 'COMBINED');
+  assert.equal(parsed[0].isCampaignConfirmed, true);
+  assert.equal(parsed[0].checklist.grafikaOdKlienta, true);
+  assert.equal(parsed[0].checklist.grafikaDoTisku, true);
+  assert.equal(parsed[0].computedStatus, 'READY_FOR_PRODUCTION');
+  assert.equal(parsed[0].internalSheetNote, 'Teď jen Towery, doplnit o nabídku');
+
+  // ERUNI: HOTOVÁ ZAKÁZKA=FALSE, FTD DISK=TRUE, FTD KLIENT=TRUE, FAKTURACE=FALSE -> stays IN_REALIZATION until invoiced!
+  assert.equal(parsed[1].clientName, 'ERUNI');
+  assert.equal(parsed[1].checklist.nahranaFtd, true);
+  assert.equal(parsed[1].checklist.odeslFtd, true);
+  assert.equal(parsed[1].checklist.odeslFakt, false);
+  assert.equal(parsed[1].computedStatus, 'IN_REALIZATION');
+
+  // BB - 1 kvartal: Další Akční krok termín=7.12.2026, POZNAMKA="- připravit nabidku"
+  assert.equal(parsed[2].salespersonCode, 'M');
+  assert.equal(parsed[2].nextActionDate?.toISOString().slice(0, 10), '2026-12-07');
+  assert.equal(parsed[2].actionNote, '- připravit nabidku');
+});
+
+test('parseGoogleSalesWorkbookXlsx parses all 3 worksheets (ZAKÁZKY, LEADY - Potenciální zakázky, CRM)', async () => {
+  const wb = new ExcelJS.Workbook();
+
+  const wsOrders = wb.addWorksheet('ZAKÁZKY');
+  wsOrders.addRow([
+    'OBCHODNÍK',
+    'OBDOBÍ',
+    'Další Akční krok termín',
+    'KLIENT',
+    'POZNAMKA / další krok',
+    'HOTOVÁ ZAKÁZKA',
+    'TYP ZAKÁZKY',
+    'NAB - Nabídka',
+    'POTV. KAMPAŇ',
+  ]);
+  wsOrders.addRow(['MM', '1.11.2026', '', 'Megapixel', '', true, 'PL, CP', true, true]);
+
+  const wsLeads = wb.addWorksheet('LEADY - Potenciální zakázky');
+  wsLeads.addRow([
+    'OBCHODNÍK',
+    'OBDOBÍ',
+    'Další Akční krok termín',
+    'KLIENT',
+    'POZNAMKA',
+    'HOTOVÁ ZAKÁZKA',
+    'TYP ZAKÁZKY',
+    'NAB - Nabídka',
+    'POTV. KAMPAŇ',
+  ]);
+  wsLeads.addRow([
+    'M',
+    '1.12.2026',
+    'EMILA - PŘEDSTAVENI - LIDL OUT BANNERU',
+    'LIDL - MARKETING',
+    'ONDREJ.SULC@LIDL.CZ',
+    false,
+    'CP',
+    false,
+    false,
+  ]);
+
+  const wsCrm = wb.addWorksheet('CRM');
+  wsCrm.addRow([
+    'Obchodník',
+    'Firma',
+    'Odvětví',
+    'Kontaktní osoba',
+    'tel. číslo',
+    'email',
+    'termíny akcí',
+    'termín oslovení',
+    'Informace o klientovi',
+    'Poslední buget/ceny',
+    'Objednávka/odkaz',
+    '',
+    'Stav',
+    'uděláno',
+    'zjištěno',
+    'další krok',
+  ]);
+  wsCrm.addRow([
+    'MM',
+    'Komorní scéna Aréna',
+    'Divadlo',
+    'Kateřina Neumannová',
+    '',
+    'katerina.neumannova@divadloarena.cz',
+    'celý rok',
+    '2 měsíce před',
+    'lavičky 900 / ks, CP plná cena',
+    30000,
+    '',
+    '10 PL klientů',
+    'klient',
+    '',
+    '',
+    '',
+  ]);
+  wsCrm.addRow(['', 'doplnit do celkové tabulky CRM dodavatelé', '', '', '', '']);
+
+  const buf = await wb.xlsx.writeBuffer();
+  const result = await parseGoogleSalesWorkbookXlsx(buf, 2026);
+
+  assert.deepEqual(result.sheetNames, ['ZAKÁZKY', 'LEADY - Potenciální zakázky', 'CRM']);
+  assert.equal(result.orders.length, 1);
+  assert.equal(result.orders[0].sheetSource, 'ORDERS');
+  assert.equal(result.orders[0].projectType, 'COMBINED');
+
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.leads[0].sheetSource, 'LEADS');
+  assert.ok(result.leads[0].sheetKey.startsWith('gsheet_lead_'));
+  assert.equal(result.leads[0].clientName, 'LIDL - MARKETING');
+  assert.equal(
+    result.leads[0].actionNote,
+    'EMILA - PŘEDSTAVENI - LIDL OUT BANNERU · ONDREJ.SULC@LIDL.CZ'
+  );
+
+  // Placeholder row "doplnit do celkové tabulky CRM dodavatelé" must be skipped
+  assert.equal(result.crmClients.length, 1);
+  assert.equal(result.crmClients[0].companyName, 'Komorní scéna Aréna');
+  assert.equal(result.crmClients[0].pricingSegment, 'CULTURE_SPORT');
+  assert.equal(result.crmClients[0].clientStatus, 'ACTIVE');
+  assert.equal(result.crmClients[0].lastBudgetCzk, 30000);
+  assert.equal(result.crmClients[0].clientInfo, 'lavičky 900 / ks, CP plná cena · 10 PL klientů');
+});
+
