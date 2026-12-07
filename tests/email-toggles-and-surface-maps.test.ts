@@ -60,10 +60,11 @@ test('every automated notification template maps to its toggle key', () => {
   assert.equal(getManagedNotificationKeyForTemplate('owner-approval-request'), 'checkoutApprovalEmails');
   assert.equal(getManagedNotificationKeyForTemplate('owner-approval-decision'), 'checkoutApprovalEmails');
   assert.equal(getManagedNotificationKeyForTemplate('meeting-report'), 'meetingReportEmails');
+  assert.equal(getManagedNotificationKeyForTemplate('salesperson-action-plan'), 'salespersonActionPlanEmails');
   // Direct user-initiated templates remain unmanaged
   assert.equal(getManagedNotificationKeyForTemplate('offer'), null);
   assert.equal(getManagedNotificationKeyForTemplate('password-reset'), null);
-  assert.equal(EMAIL_NOTIFICATION_CATEGORIES.length, 8);
+  assert.equal(EMAIL_NOTIFICATION_CATEGORIES.length, 9);
 });
 
 test('buildSurfaceMapToken and verifySurfaceMapToken sign and validate public map links', () => {

@@ -113,7 +113,12 @@ export async function sendTransactionalEmail(input: {
   allowPlatformFallback?: boolean;
 }): Promise<EmailDeliveryResult> {
   const effectiveOrgId = input.organizationId || getTenantContext()?.organizationId;
-  if (effectiveOrgId && !input.metadata?.isTest && getManagedNotificationKeyForTemplate(input.template)) {
+  if (
+    effectiveOrgId &&
+    !input.metadata?.isTest &&
+    !input.metadata?.isManual &&
+    getManagedNotificationKeyForTemplate(input.template)
+  ) {
     const enabled = await isEmailTemplateEnabledForOrganization(effectiveOrgId, input.template).catch(() => true);
     if (!enabled) {
       console.info(`[email] Skipped disabled notification template "${input.template}" for org ${effectiveOrgId}`);

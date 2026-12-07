@@ -18,6 +18,8 @@ export interface EmailNotificationSettings {
   meetingReportEmails: boolean;
   /** Upozornění obchodníkovi při reakci klienta na nabídku nebo nahrání grafiky */
   offerClientResponseEmails: boolean;
+  /** Individuální AI akční plán a strategie pro jednotlivé obchodníky */
+  salespersonActionPlanEmails: boolean;
 }
 
 export type EmailNotificationKey = keyof EmailNotificationSettings;
@@ -40,6 +42,15 @@ export const EMAIL_NOTIFICATION_CATEGORIES: EmailNotificationCategoryMeta[] = [
     scheduleHint: 'Denně ráno (při blížící se expiraci)',
     recipientsHint: 'Admin, Manažeři, Obchodníci',
     templates: ['occupancy-expiration-alerts'],
+  },
+  {
+    key: 'salespersonActionPlanEmails',
+    title: 'Osobní AI akční plán a strategie pro obchodníky',
+    description:
+      'Individuální e-mail pro každého obchodníka zvlášť s přehledem jeho rozpracovaných zakázek z tabulky, co chybí zajistit, strategií dalších kroků a signály z AI Inboxu (info@).',
+    scheduleHint: 'Dle rozvrhu (např. Po & Čt v 08:00) nebo ručně',
+    recipientsHint: 'Každý obchodník zvlášť (MM, M, V, Z, S)',
+    templates: ['salesperson-action-plan'],
   },
   {
     key: 'workerDailyBriefing',
@@ -128,6 +139,7 @@ export function resolveEmailNotificationSettingsFromDefaults(
   const dailyBriefing = asObject(defaults.dailyWorkerBriefing);
   const managerDigest = asObject(defaults.managerMorningDigest);
   const ownerDigest = asObject(defaults.ownerEmailDigest);
+  const salesCoach = asObject(defaults.salespersonCoach);
 
   const isDefaultSeePoint = organizationId === 'org_seepoint_default';
 
@@ -180,6 +192,13 @@ export function resolveEmailNotificationSettingsFromDefaults(
       typeof stored.offerClientResponseEmails === 'boolean'
         ? stored.offerClientResponseEmails
         : true,
+
+    salespersonActionPlanEmails:
+      typeof salesCoach.enabled === 'boolean'
+        ? salesCoach.enabled
+        : typeof stored.salespersonActionPlanEmails === 'boolean'
+        ? stored.salespersonActionPlanEmails
+        : false,
   };
 }
 
@@ -237,11 +256,16 @@ export async function saveEmailNotificationSettings(
       typeof patch.offerClientResponseEmails === 'boolean'
         ? patch.offerClientResponseEmails
         : current.offerClientResponseEmails,
+    salespersonActionPlanEmails:
+      typeof patch.salespersonActionPlanEmails === 'boolean'
+        ? patch.salespersonActionPlanEmails
+        : current.salespersonActionPlanEmails,
   };
 
   const prevDailyBriefing = asObject(defaults.dailyWorkerBriefing);
   const prevManagerDigest = asObject(defaults.managerMorningDigest);
   const prevOwnerDigest = asObject(defaults.ownerEmailDigest);
+  const prevSalesCoach = asObject(defaults.salespersonCoach);
 
   const updatedDefaults: Record<string, unknown> = {
     ...defaults,
@@ -258,6 +282,10 @@ export async function saveEmailNotificationSettings(
     ownerEmailDigest: {
       ...prevOwnerDigest,
       enabled: next.ownerExecutiveDigest,
+    },
+    salespersonCoach: {
+      ...prevSalesCoach,
+      enabled: next.salespersonActionPlanEmails,
     },
   };
 
