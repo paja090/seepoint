@@ -3,8 +3,6 @@ import { Prisma } from '@prisma/client';
 import { requireApiAccess, isApiDenied } from '@/lib/api-auth';
 import { enterTenantContext } from '@/lib/tenant-context';
 import { prisma } from '@/lib/db';
-import { syncGoogleSalesToCrm } from '@/lib/sales/google-sales-sync';
-import { isSeePointOrganization } from '@/lib/work/google-sheets-sync';
 import {
   buildAllSalespersonActionPlans,
   sanitizeSalespersonCoachSettings,
@@ -50,6 +48,8 @@ export async function GET(request: Request) {
 
     const url = new URL(request.url);
     const useAi = url.searchParams.get('useAi') === 'true';
+    const ensureFresh = url.searchParams.get('ensureFresh') !== 'false';
+    const forceFresh = url.searchParams.get('forceFresh') === 'true';
     const salespersonCode = url.searchParams.get('salespersonCode')?.trim() || null;
 
     const result = await buildAllSalespersonActionPlans({
@@ -57,6 +57,8 @@ export async function GET(request: Request) {
       actorUserId: user.id,
       useAi,
       targetSalespersonCode: salespersonCode,
+      ensureFresh,
+      forceFresh,
     });
 
     return NextResponse.json({
@@ -96,31 +98,20 @@ export async function POST(request: Request) {
     const action = body.action || 'refresh_ai';
 
     if (action === 'refresh_ai') {
-      if (body.syncSheet) {
-        const org = await prisma.organization.findUnique({
-          where: { id: organizationId },
-          select: { id: true, name: true, slug: true },
-        });
-        if (isSeePointOrganization(org)) {
-          try {
-            await syncGoogleSalesToCrm({ organizationId });
-          } catch (syncErr) {
-            console.warn('[api/sales/coach] Google Sales sync before AI refresh failed:', syncErr);
-          }
-        }
-      }
-
       const result = await buildAllSalespersonActionPlans({
         organizationId,
         actorUserId: user.id,
-        useAi: true,
+        useAi: body.useAi !== false,
         targetSalespersonCode: body.salespersonCode?.trim() || null,
+        ensureFresh: true,
+        forceFresh: body.syncSheet !== false,
       });
 
       return NextResponse.json({
         ok: true,
         ...result,
-        message: 'AI strategie, signály z info@ a akční plány obchodníků byly přepočítány.',
+        message:
+          'Živá data z Google Tabulky obchodníků, Plánu práce i schránky info@seepoint.cz byla synchronizována a plány přepočítány.',
       });
     }
 

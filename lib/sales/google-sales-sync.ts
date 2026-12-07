@@ -1316,7 +1316,15 @@ export async function syncGoogleSalesToCrm(
         const fetchXlsx =
           dependencies?.fetchXlsxFn ||
           (async (url: string) => {
-            const res = await fetch(url, { headers: { 'User-Agent': 'SeePoint-OS-Sales-Sync/1.0' } });
+            const bustUrl = `${url}${url.includes('?') ? '&' : '?'}_cb=${Date.now()}`;
+            const res = await fetch(bustUrl, {
+              cache: 'no-store',
+              headers: {
+                'User-Agent': 'SeePoint-OS-Sales-Sync/1.0',
+                'Cache-Control': 'no-cache, no-store, must-revalidate',
+                Pragma: 'no-cache',
+              },
+            });
             if (!res.ok) throw new Error(`XLSX fetch failed: ${res.status}`);
             return await res.arrayBuffer();
           });
@@ -1333,7 +1341,15 @@ export async function syncGoogleSalesToCrm(
     }
 
     if (!ordersRows) {
-      const res = await fetch(sheetUrl, { headers: { 'User-Agent': 'SeePoint-OS-Sales-Sync/1.0' } });
+      const bustCsvUrl = `${sheetUrl}${sheetUrl.includes('?') ? '&' : '?'}_cb=${Date.now()}`;
+      const res = await fetch(bustCsvUrl, {
+        cache: 'no-store',
+        headers: {
+          'User-Agent': 'SeePoint-OS-Sales-Sync/1.0',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
+      });
       if (!res.ok) {
         throw new Error(`Stažení Google tabulky obchodníků selhalo (kód ${res.status}).`);
       }

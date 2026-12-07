@@ -19,7 +19,7 @@
     },
     {
       "path": "/api/cron/google-sheet-sales",
-      "schedule": "0 5 * * *"
+      "schedule": "*/15 * * * *"
     },
     {
       "path": "/api/cron/occupancy-intelligence",

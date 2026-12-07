@@ -123,9 +123,20 @@ test('renderSalespersonActionPlanEmail builds clear HTML and plaintext action pl
     organizationName: 'SeePOINT s.r.o.',
     plan: samplePlan,
     baseUrl: 'https://seepoint.vercel.app',
+    freshness: {
+      verifiedAt: '2026-12-07T05:30:00.000Z',
+      salesSheetSyncAt: '2026-12-07T05:30:00.000Z',
+      workPlanSyncAt: '2026-12-07T05:30:00.000Z',
+      inboxLastCheckedAt: '2026-12-07T05:30:00.000Z',
+      syncedSheetNow: true,
+      syncedWorkPlanNow: true,
+      syncedInboxNow: true,
+      newInboxEmailsCount: 1,
+    },
   });
 
   assert.ok(rendered.subject.includes('Miroslav Mec'));
+  assert.ok(rendered.html.includes('Živá data ověřena z Google Tabulek'));
   assert.ok(rendered.html.includes('Komorní scéna Aréna'));
   assert.ok(rendered.html.includes('Chybí grafika od klienta'));
   assert.ok(rendered.html.includes('Pošlete klientovi rovnou šablonu rozměrů'));
