@@ -15,8 +15,8 @@ export const maxDuration = 300;
 
 /**
  * Automated Cron Endpoint for synchronizing SeePOINT s.r.o.'s central Google Sheet for salespeople.
- * Runs 1x daily (scheduled at 05:00 UTC in vercel.json) to ingest sales campaigns, clients,
- * and checklist milestones into CRM and owner reports.
+ * Runs every 15 minutes (scheduled as *\/15 * * * * in vercel.json) to keep ZAKÁZKY, LEADY,
+ * and CRM clients continuously synchronized with SeePoint OS and AI salesperson action plans.
  */
 async function handleCronExecution(request: Request) {
   const cronSecret = process.env.CRON_SECRET?.trim();

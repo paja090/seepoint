@@ -30,7 +30,7 @@ import {
   type OwnerReportSnapshot,
   type UserSalesDailyActivity,
 } from './owner-reports';
-import { getGoogleSalesSheetSummary } from '@/lib/sales/google-sales-sync';
+import { getGoogleSalesSheetSummary, syncGoogleSalesToCrm } from '@/lib/sales/google-sales-sync';
 import { isSeePointOrganization } from '@/lib/work/google-sheets-sync';
 
 export async function userTimeline(actor: AuthenticatedPlannerActor, userId: string, from: Date, to: Date, shared = false): Promise<PlannerItem[]> {
@@ -374,6 +374,16 @@ export async function readPlanner(actor: AuthenticatedPlannerActor, date: string
       companyPulse = pulseResult.companyPulse;
       let salesSheetSummary = null;
       try {
+        if (isSeePointOrganization(actor.organization)) {
+          const prevSalesSync = (defaultsObj?.googleSalesSheetSync as { lastSyncAt?: unknown } | null)?.lastSyncAt;
+          const prevTs = typeof prevSalesSync === 'string' ? Date.parse(prevSalesSync) : Number.NaN;
+          const isStale = !Number.isFinite(prevTs) || Date.now() - prevTs > 3 * 60 * 1000;
+          if (isStale) {
+            await syncGoogleSalesToCrm({ organizationId: actor.organizationId }).catch((syncErr) => {
+              console.warn('[read-model] Auto syncGoogleSalesToCrm warning:', syncErr);
+            });
+          }
+        }
         salesSheetSummary = await getGoogleSalesSheetSummary(actor.organizationId);
       } catch (err) {
         console.warn('[read-model] getGoogleSalesSheetSummary error:', err);

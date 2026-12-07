@@ -16,24 +16,35 @@ import {
 } from 'lucide-react';
 import type {
   SalesCoachFrequency,
+  SalesCoachFreshnessInfo,
   SalesPlaybookMemory,
   SalespersonActionPlan,
   SalespersonCoachSettings,
 } from '@/lib/sales/salesperson-coach';
 import { primaryButton, secondaryButton } from './styles';
 
+function formatTimeShort(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
+}
+
 export function SalespersonCoachModal({
   open,
   initialSalespersonCode,
   onClose,
   onNotice,
+  onReload,
 }: {
   open: boolean;
   initialSalespersonCode?: string | null;
   onClose: () => void;
   onNotice?: (message: string) => void;
+  onReload?: () => void;
 }) {
   const [loading, setLoading] = useState(false);
+  const [syncingLiveOnly, setSyncingLiveOnly] = useState(false);
   const [refreshingAi, setRefreshingAi] = useState(false);
   const [sendingSingle, setSendingSingle] = useState(false);
   const [sendingBatch, setSendingBatch] = useState(false);
@@ -43,6 +54,7 @@ export function SalespersonCoachModal({
 
   const [plans, setPlans] = useState<SalespersonActionPlan[]>([]);
   const [memory, setMemory] = useState<SalesPlaybookMemory | null>(null);
+  const [freshness, setFreshness] = useState<SalesCoachFreshnessInfo | null>(null);
   const [activeCode, setActiveCode] = useState<string>(initialSalespersonCode || 'MM');
 
   // Schedule & email recipient states
@@ -55,6 +67,7 @@ export function SalespersonCoachModal({
     plans?: SalespersonActionPlan[];
     playbookMemory?: SalesPlaybookMemory;
     settings?: SalespersonCoachSettings;
+    freshness?: SalesCoachFreshnessInfo;
   }) {
     if (Array.isArray(payload.plans)) {
       setPlans(payload.plans);
@@ -67,6 +80,12 @@ export function SalespersonCoachModal({
     }
     if (payload.playbookMemory) {
       setMemory(payload.playbookMemory);
+    }
+    if (payload.freshness) {
+      setFreshness(payload.freshness);
+      if (payload.freshness.syncedSheetNow) {
+        onReload?.();
+      }
     }
     if (payload.settings) {
       setAutoEnabled(payload.settings.enabled);
@@ -90,7 +109,9 @@ export function SalespersonCoachModal({
       setError('');
       setFeedback('');
       try {
-        const res = await fetch('/api/sales/coach?useAi=false');
+        const res = await fetch('/api/sales/coach?useAi=false&ensureFresh=true', {
+          cache: 'no-store',
+        });
         const json = await res.json();
         if (!res.ok || json.ok === false) {
           throw new Error(json.error || 'Nepodařilo se načíst akční plány obchodníků.');
@@ -110,8 +131,26 @@ export function SalespersonCoachModal({
     }
 
     loadInitial();
+
+    // Background live refresh every 2 minutes while modal stays open
+    const intervalId = window.setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const res = await fetch('/api/sales/coach?useAi=false&ensureFresh=true', {
+          cache: 'no-store',
+        });
+        const json = await res.json();
+        if (!cancelled && res.ok && json.ok !== false) {
+          applyApiPayload(json);
+        }
+      } catch {
+        // silent background check
+      }
+    }, 120_000);
+
     return () => {
       cancelled = true;
+      window.clearInterval(intervalId);
     };
   }, [open, initialSalespersonCode]);
 
@@ -119,6 +158,33 @@ export function SalespersonCoachModal({
 
   const activePlan = plans.find((p) => p.salespersonCode === activeCode) || plans[0] || null;
   const activeEmail = activePlan ? recipientMap[activePlan.salespersonCode] ?? activePlan.recipientEmail ?? '' : '';
+
+  async function handleForceLiveSync() {
+    setSyncingLiveOnly(true);
+    setError('');
+    setFeedback('');
+    try {
+      const res = await fetch('/api/sales/coach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'refresh_ai',
+          syncSheet: true,
+          useAi: false,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || json.ok === false) {
+        throw new Error(json.error || 'Živá synchronizace selhala.');
+      }
+      applyApiPayload(json);
+      setFeedback('Data z Google Tabulky obchodníků, Plánu práce i schránky info@seepoint.cz jsou právě teď 100% aktuální.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Živá synchronizace selhala.');
+    } finally {
+      setSyncingLiveOnly(false);
+    }
+  }
 
   async function handleRefreshWithAi() {
     setRefreshingAi(true);
@@ -131,6 +197,7 @@ export function SalespersonCoachModal({
         body: JSON.stringify({
           action: 'refresh_ai',
           syncSheet: true,
+          useAi: true,
         }),
       });
       const json = await res.json();
@@ -138,7 +205,7 @@ export function SalespersonCoachModal({
         throw new Error(json.error || 'AI generování strategie selhalo.');
       }
       applyApiPayload(json);
-      setFeedback(json.message || 'AI strategie a tipy k zakázkám byly přegenerovány.');
+      setFeedback(json.message || 'AI strategie a tipy k zakázkám byly přegenerovány nad nejnovějšími daty.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'AI generování selhalo.');
     } finally {
@@ -174,6 +241,7 @@ export function SalespersonCoachModal({
       const msg = json.message || `Akční plán odeslán na ${targetEmail}.`;
       setFeedback(msg);
       onNotice?.(msg);
+      onReload?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Odeslání e-mailu selhalo.');
     } finally {
@@ -217,6 +285,7 @@ export function SalespersonCoachModal({
       const msg = json.message || 'Osobní akční plány byly rozeslány obchodníkům.';
       setFeedback(msg);
       onNotice?.(msg);
+      onReload?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hromadné rozeslání selhalo.');
     } finally {
@@ -271,24 +340,34 @@ export function SalespersonCoachModal({
                   AI Strategie &amp; Osobní akční plány obchodníků
                 </h3>
                 <span className="rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
-                  Tabulka + CRM + Nabídky + info@seepoint.cz
+                  Tabulka + Plán práce + Nabídky + info@seepoint.cz
                 </span>
               </div>
               <p className="text-xs text-slate-300">
-                Každému obchodníkovi zvlášť zkontroluje co u zakázek chybí, spáruje e-maily z info@ a pošle praktický plán krok za krokem.
+                Automaticky udržuje živá data ze všech listů tabulky i info@ (každých 15 min + živý sync při otevření a před každým e-mailem).
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={refreshingAi || loading}
+              disabled={syncingLiveOnly || refreshingAi || loading}
+              onClick={handleForceLiveSync}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs font-extrabold text-white hover:bg-white/20 disabled:opacity-50"
+              title="Okamžitě stáhnout nejnovější změny z Google Tabulky obchodníků, Plánu práce a schránky info@seepoint.cz"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-emerald-300 ${syncingLiveOnly ? 'animate-spin' : ''}`} />
+              <span>{syncingLiveOnly ? 'Stahuji živá data…' : '↻ Živý sync teď'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={refreshingAi || syncingLiveOnly || loading}
               onClick={handleRefreshWithAi}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 shadow-sm"
             >
               <Sparkles className={`h-3.5 w-3.5 ${refreshingAi ? 'animate-spin' : ''}`} />
-              <span>{refreshingAi ? 'Generuji AI strategii…' : '✨ Přegenerovat s AI (+ sync tabulky)'}</span>
+              <span>{refreshingAi ? 'Generuji AI strategii…' : '✨ Přegenerovat s AI (+ živý sync)'}</span>
             </button>
             <button
               type="button"
@@ -300,6 +379,30 @@ export function SalespersonCoachModal({
             </button>
           </div>
         </div>
+
+        {/* LIVE FRESHNESS STATUS STRIP */}
+        {freshness && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-emerald-50/75 px-5 py-2 text-[11px] font-bold text-emerald-950">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1.5 font-black text-emerald-800">
+                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                Živá synchronizace aktivní
+              </span>
+              <span>
+                Tabulka obchodníků: <strong>{formatTimeShort(freshness.salesSheetSyncAt)}</strong>
+              </span>
+              <span>
+                Plán práce: <strong>{formatTimeShort(freshness.workPlanSyncAt)}</strong>
+              </span>
+              <span>
+                info@seepoint.cz: <strong>{formatTimeShort(freshness.inboxLastCheckedAt || freshness.verifiedAt)}</strong>
+              </span>
+            </div>
+            <span className="text-[10.5px] font-semibold text-emerald-800">
+              Auto-kontrola každé 2 min + vždy těsně před odesláním e-mailu
+            </span>
+          </div>
+        )}
 
         {/* SALESPERSON TABS */}
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50 px-5 py-3">

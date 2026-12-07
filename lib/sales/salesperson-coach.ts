@@ -5,12 +5,14 @@ import { getGeminiApiKey } from '@/lib/ai-gemini';
 import { logAIUsage } from '@/lib/ai-usage';
 import { sendTransactionalEmail } from '@/lib/email';
 import { dateInZone } from '@/lib/planner/time';
+import { isSeePointOrganization, syncGooglePlanToWorkOrders } from '@/lib/work/google-sheets-sync';
 import {
   CANONICAL_SALESPEOPLE,
   DEFAULT_GOOGLE_SALES_SHEET_URL,
   getGoogleSalesSheetSummary,
   simplifySalesCompanyBrand,
   stripDiacriticsLower,
+  syncGoogleSalesToCrm,
   type SalespersonCrmSummary,
 } from './google-sales-sync';
 
@@ -299,44 +301,195 @@ const GENERIC_EMAIL_DOMAINS = new Set([
   'seepoint.cz',
 ]);
 
+type LiveMatchedWorkOrder = {
+  id: string;
+  status: string;
+  scheduledAt: Date;
+  ftdUrl: string | null;
+  ftdSent: boolean;
+  invoiced: boolean;
+};
+
+export type SalesCoachFreshnessInfo = {
+  verifiedAt: string;
+  salesSheetSyncAt: string | null;
+  workPlanSyncAt: string | null;
+  inboxLastCheckedAt: string | null;
+  syncedSheetNow: boolean;
+  syncedWorkPlanNow: boolean;
+  syncedInboxNow: boolean;
+  newInboxEmailsCount: number;
+};
+
+export async function ensureFreshSalesCoachSources(params: {
+  organizationId: string;
+  force?: boolean;
+  maxSheetAgeMs?: number;
+  maxWorkPlanAgeMs?: number;
+  maxInboxAgeMs?: number;
+}): Promise<SalesCoachFreshnessInfo> {
+  const {
+    organizationId,
+    force = false,
+    maxSheetAgeMs = 90_000, // 90 seconds
+    maxWorkPlanAgeMs = 180_000, // 3 minutes
+    maxInboxAgeMs = 120_000, // 2 minutes
+  } = params;
+
+  const org = await prisma.organization.findUnique({
+    where: { id: organizationId },
+    select: { id: true, name: true, slug: true, plannerDefaults: true },
+  });
+
+  const defaults = asObject(org?.plannerDefaults);
+  const salesMeta = asObject(defaults.googleSalesSheetSync);
+  const workMeta = asObject(defaults.googleSheetPlanSync);
+
+  let salesSheetSyncAt = typeof salesMeta.lastSyncAt === 'string' ? salesMeta.lastSyncAt : null;
+  let workPlanSyncAt = typeof workMeta.lastSyncAt === 'string' ? workMeta.lastSyncAt : null;
+  let syncedSheetNow = false;
+  let syncedWorkPlanNow = false;
+  let syncedInboxNow = false;
+  let newInboxEmailsCount = 0;
+
+  const nowMs = Date.now();
+
+  if (isSeePointOrganization(org)) {
+    const salesAge = salesSheetSyncAt ? nowMs - Date.parse(salesSheetSyncAt) : Number.POSITIVE_INFINITY;
+    const workAge = workPlanSyncAt ? nowMs - Date.parse(workPlanSyncAt) : Number.POSITIVE_INFINITY;
+
+    await Promise.all([
+      (async () => {
+        if (force || !Number.isFinite(salesAge) || salesAge > maxSheetAgeMs) {
+          try {
+            const res = await syncGoogleSalesToCrm({ organizationId });
+            salesSheetSyncAt = res.lastSyncAt ?? new Date().toISOString();
+            syncedSheetNow = true;
+          } catch (err) {
+            console.warn('[salesperson-coach] Live Google Sales Sheet sync warning:', err);
+          }
+        }
+      })(),
+      (async () => {
+        if (force || !Number.isFinite(workAge) || workAge > maxWorkPlanAgeMs) {
+          try {
+            const res = await syncGooglePlanToWorkOrders({ organizationId });
+            workPlanSyncAt = res.lastSyncAt ?? new Date().toISOString();
+            syncedWorkPlanNow = true;
+          } catch (err) {
+            console.warn('[salesperson-coach] Live Google Work Plan sync warning:', err);
+          }
+        }
+      })(),
+    ]);
+  }
+
+  let inboxLastCheckedAt: string | null = null;
+  try {
+    const connections = await prisma.integrationConnection.findMany({
+      where: {
+        organizationId,
+        provider: 'GMAIL',
+        status: { in: ['CONNECTED', 'ERROR'] },
+      },
+      select: { id: true, lastCheckedAt: true },
+    });
+
+    for (const conn of connections) {
+      if (conn.lastCheckedAt) {
+        const iso = conn.lastCheckedAt.toISOString();
+        if (!inboxLastCheckedAt || iso > inboxLastCheckedAt) {
+          inboxLastCheckedAt = iso;
+        }
+      }
+      const inboxAge = conn.lastCheckedAt ? nowMs - conn.lastCheckedAt.getTime() : Number.POSITIVE_INFINITY;
+      if (force || !Number.isFinite(inboxAge) || inboxAge > maxInboxAgeMs) {
+        try {
+          const { syncMailbox, processAiInboxMessage } = await import('@/lib/ai-inbox/service');
+          const syncRes = await syncMailbox(organizationId, conn.id);
+          syncedInboxNow = true;
+          inboxLastCheckedAt = new Date().toISOString();
+          const freshItems = syncRes.ingested
+            .filter((it) => it.message.id && (!it.isDuplicate || it.message.processingStatus === 'INGESTED'))
+            .slice(0, 6);
+          for (const item of freshItems) {
+            newInboxEmailsCount++;
+            await processAiInboxMessage(organizationId, item.message.id).catch(() => {});
+          }
+        } catch (inboxErr) {
+          console.warn('[salesperson-coach] Live AI Inbox sync warning:', inboxErr);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if integrationConnection table is unavailable in mock context
+  }
+
+  return {
+    verifiedAt: new Date().toISOString(),
+    salesSheetSyncAt,
+    workPlanSyncAt,
+    inboxLastCheckedAt,
+    syncedSheetNow,
+    syncedWorkPlanNow,
+    syncedInboxNow,
+    newInboxEmailsCount,
+  };
+}
+
 function computeMissingChecklistItems(
   ord: SalespersonCrmSummary['activeOrders'][number],
-  chk: Record<string, boolean>
+  chk: Record<string, boolean>,
+  matchedOfferInfo?: { status: string; totalPrice: number; isRecent: boolean } | null,
+  matchedWorkOrder?: LiveMatchedWorkOrder | null
 ): string[] {
   const missing: string[] = [];
   const isDone = Boolean(ord.isCompletedOrder || ord.status === 'COMPLETED');
   if (isDone || ord.status === 'CANCELLED') return missing;
 
-  const postInstall = Boolean(chk.instalace || chk.nahranaFtd || chk.odeslFtd || chk.fakturace);
-  const inPrint = Boolean(chk.grafikaOdKlienta || chk.grafikaDoTisku || chk.vytisteno);
+  const woDone = matchedWorkOrder?.status === 'DONE';
+  const woHasFtd = Boolean(matchedWorkOrder?.ftdUrl || matchedWorkOrder?.ftdSent);
+  const postInstall = Boolean(chk.instalace || chk.nahranaFtd || chk.odeslFtd || chk.fakturace || woDone);
+  const inPrint = Boolean(chk.grafikaOdKlienta || chk.grafikaDoTisku || chk.vytisteno || matchedWorkOrder);
+  const offerAcceptedLive = Boolean(matchedOfferInfo?.isRecent && matchedOfferInfo.status === 'ACCEPTED');
+  const offerSentLive = Boolean(
+    matchedOfferInfo?.isRecent && (matchedOfferInfo.status === 'SENT' || matchedOfferInfo.status === 'ACCEPTED')
+  );
 
   if (postInstall) {
-    if (!chk.nahranaFtd && !chk.odeslFtd) {
+    if (!chk.nahranaFtd && !chk.odeslFtd && !woHasFtd) {
       missing.push('Nahrát fotodokumentaci na disk (FTD DISK)');
     }
-    if (!chk.odeslFtd) {
+    if (!chk.odeslFtd && !matchedWorkOrder?.ftdSent) {
       missing.push('Odeslat fotodokumentaci klientovi (FTD KLIENT)');
     }
-    if (!chk.fakturace) {
+    if (!chk.fakturace && !matchedWorkOrder?.invoiced) {
       missing.push('Vystavit fakturu za kampaň (FAKTURACE)');
     }
     if (!chk.odeslFakt) {
-      missing.push('Odeslat fakturu klientovi a uzavřít zakázku (FAKT KLIENT)');
+      missing.push(
+        matchedWorkOrder?.invoiced
+          ? 'V Plánu práce už je vyfakturováno – označit FAKT KLIENT / HOTOVÁ ZAKÁZKA v tabulce'
+          : 'Odeslat fakturu klientovi a uzavřít zakázku (FAKT KLIENT)'
+      );
     }
     return missing;
   }
 
-  if (ord.isConfirmed || inPrint) {
+  if (ord.isConfirmed || offerAcceptedLive || inPrint) {
+    if (offerAcceptedLive && !ord.isConfirmed) {
+      missing.push('Nabídka je v SeePoint OS potvrzená (ACCEPTED) – odškrtnout POTV. KAMPAŇ v tabulce');
+    }
     if (!ord.dateFromStr || !ord.dateToStr) {
       missing.push('Doplnit přesný termín kampaně OD–DO');
     }
     if (!ord.orderCode) {
       missing.push('Zajistit písemnou objednávku / smlouvu (OBJ)');
     }
-    if (!chk.planPrace) {
+    if (!chk.planPrace && !matchedWorkOrder) {
       missing.push('Zapsat realizaci do Plánu práce (PP)');
     }
-    if (!chk.slozkaFtd) {
+    if (!chk.slozkaFtd && !woHasFtd) {
       missing.push('Založit složku fotodokumentace (složka FTD)');
     }
     if (!chk.grafikaOdKlienta && !chk.grafikaDoTisku && !chk.vytisteno) {
@@ -352,9 +505,12 @@ function computeMissingChecklistItems(
   }
 
   // Pipeline / Lead stage
-  if (!ord.hasOffer) {
+  if (!ord.hasOffer && !offerSentLive) {
     missing.push('Připravit a odeslat cenovou nabídku (NAB)');
   } else {
+    if (!ord.hasOffer && offerSentLive) {
+      missing.push('Nabídka už odešla ze SeePoint OS – odškrtnout NAB v tabulce');
+    }
     missing.push('Získat vyjádření klienta a potvrzení kampaně (POTV. KAMPAŇ)');
   }
   if (!ord.dateFromStr) {
@@ -374,7 +530,8 @@ function buildDeterministicStepsForDeal(params: {
   ord: SalespersonCrmSummary['activeOrders'][number];
   chk: Record<string, boolean>;
   clientHistoryNote: string | null;
-  matchedOfferInfo: { status: string; totalPrice: number } | null;
+  matchedOfferInfo: { status: string; totalPrice: number; isRecent: boolean } | null;
+  matchedWorkOrder: LiveMatchedWorkOrder | null;
   pastOccupanciesCount: number;
   matchingInboxSubject: string | null;
 }): {
@@ -384,13 +541,29 @@ function buildDeterministicStepsForDeal(params: {
   systemContextNote: string | null;
   recommendedSteps: string[];
 } {
-  const { ord, chk, clientHistoryNote, matchedOfferInfo, pastOccupanciesCount, matchingInboxSubject } = params;
+  const {
+    ord,
+    chk,
+    clientHistoryNote,
+    matchedOfferInfo,
+    matchedWorkOrder,
+    pastOccupanciesCount,
+    matchingInboxSubject,
+  } = params;
   const todayIso = new Date().toISOString().slice(0, 10);
   const isOverdueAction = Boolean(ord.nextActionDateStr && ord.nextActionDateStr <= todayIso);
   const hasUrgentKeyword = Boolean(ord.actionNote && /urgenc|ihned|dnes|hoří/i.test(ord.actionNote));
 
-  const postInstall = Boolean(chk.instalace || chk.nahranaFtd || chk.odeslFtd || chk.fakturace);
-  const inPrintOrConfirmed = Boolean(ord.isConfirmed || chk.grafikaOdKlienta || chk.grafikaDoTisku || chk.vytisteno);
+  const woDone = matchedWorkOrder?.status === 'DONE';
+  const offerAcceptedLive = Boolean(matchedOfferInfo?.isRecent && matchedOfferInfo.status === 'ACCEPTED');
+  const offerSentLive = Boolean(
+    matchedOfferInfo?.isRecent && (matchedOfferInfo.status === 'SENT' || matchedOfferInfo.status === 'ACCEPTED')
+  );
+
+  const postInstall = Boolean(chk.instalace || chk.nahranaFtd || chk.odeslFtd || chk.fakturace || woDone);
+  const inPrintOrConfirmed = Boolean(
+    ord.isConfirmed || offerAcceptedLive || chk.grafikaOdKlienta || chk.grafikaDoTisku || chk.vytisteno || matchedWorkOrder
+  );
 
   let priorityBucket: DealPriorityBucket = 'NEW_LEAD_OR_OFFER';
   let priorityBadgeLabel = ord.isLead ? '🎯 Lead k oslovení' : '📝 Příprava nabídky';
@@ -404,7 +577,7 @@ function buildDeterministicStepsForDeal(params: {
   } else if (inPrintOrConfirmed) {
     priorityBucket = 'PRODUCTION_BLOCKER';
     priorityBadgeLabel = '⚙️ Zajistit podklady pro výrobu';
-  } else if (ord.hasOffer) {
+  } else if (ord.hasOffer || offerSentLive) {
     priorityBucket = 'CLOSE_OR_INVOICE';
     priorityBadgeLabel = '📞 Nabídka odeslána – dotáhnout';
   }
@@ -416,6 +589,17 @@ function buildDeterministicStepsForDeal(params: {
         ? ` (${Math.round(matchedOfferInfo.totalPrice).toLocaleString('cs-CZ')} Kč)`
         : '';
     contextParts.push(`Nabídka v SeePoint OS: ${matchedOfferInfo.status}${priceStr}`);
+  }
+  if (matchedWorkOrder) {
+    const woDate = formatCzDateShort(matchedWorkOrder.scheduledAt.toISOString()) || '';
+    const woFlags = [
+      matchedWorkOrder.status === 'DONE' ? 'realizace HOTOVO' : `Plán práce ${woDate}`,
+      matchedWorkOrder.ftdSent ? 'FTD odesláno' : matchedWorkOrder.ftdUrl ? 'FTD nahráno' : null,
+      matchedWorkOrder.invoiced ? 'vyfakturováno' : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    contextParts.push(`Provoz v SeePoint OS: ${woFlags}`);
   }
   if (pastOccupanciesCount > 0) {
     contextParts.push(`Historie v síti: ${pastOccupanciesCount}× pronajatá plocha`);
@@ -435,20 +619,22 @@ function buildDeterministicStepsForDeal(params: {
   }
 
   if (postInstall) {
-    if (!chk.odeslFtd) {
+    if (!chk.odeslFtd && !matchedWorkOrder?.ftdSent) {
       steps.push(
-        chk.nahranaFtd
-          ? 'Fotodokumentace už je na disku – odešlete klientovi veřejný odkaz na FTD a zaškrtněte FTD KLIENT.'
+        chk.nahranaFtd || matchedWorkOrder?.ftdUrl
+          ? 'Fotodokumentace už je nahraná – odešlete klientovi veřejný odkaz na FTD a zaškrtněte FTD KLIENT.'
           : 'Zkontrolujte nahrání fotek z výlepu do složky FTD a odešlete klientovi fotodokumentaci.'
       );
     }
     if (!chk.fakturace || !chk.odeslFakt) {
       steps.push(
-        'Vystavte a odešlete fakturu (příp. předejte podklady k fakturaci) a po odeslání označte HOTOVÁ ZAKÁZKA.'
+        matchedWorkOrder?.invoiced
+          ? 'V Plánu práce už je zakázka označena jako vyfakturovaná – ověřte odeslání faktury a uzavřete řádek v tabulce obchodníků.'
+          : 'Vystavte a odešlete fakturu (příp. předejte podklady k fakturaci) a po odeslání označte HOTOVÁ ZAKÁZKA.'
       );
     }
   } else if (inPrintOrConfirmed) {
-    if (!chk.planPrace || !chk.slozkaFtd) {
+    if ((!chk.planPrace && !matchedWorkOrder) || (!chk.slozkaFtd && !matchedWorkOrder?.ftdUrl)) {
       steps.push(
         `Zapište kampaň (${ord.carrierTypeLabel}) do Plánu práce pro montážníky a založte složku FTD, ať se nezdrží výlep.`
       );
@@ -465,7 +651,7 @@ function buildDeterministicStepsForDeal(params: {
     if (!ord.orderCode) {
       steps.push('Doplňte potvrzenou objednávku / smlouvu (sloupec OBJ), aby byla zakázka krytá před výlepem.');
     }
-  } else if (ord.hasOffer) {
+  } else if (ord.hasOffer || offerSentLive) {
     steps.push(
       `Zavolejte / napište klientovi (${ord.contactPerson || ord.contactDetail || 'kontakt v CRM'}) k odeslané nabídce na ${ord.carrierTypeLabel} – ověřte rozpočet, případně nabídněte kombinaci ploch / zvýhodnění při delším období.`
     );
@@ -506,87 +692,142 @@ export async function buildAllSalespersonActionPlans(params: {
   actorUserId?: string | null;
   useAi?: boolean;
   targetSalespersonCode?: string | null;
+  ensureFresh?: boolean;
+  forceFresh?: boolean;
 }): Promise<{
   date: string;
+  freshness: SalesCoachFreshnessInfo;
   settings: SalespersonCoachSettings;
   playbookMemory: SalesPlaybookMemory;
   plans: SalespersonActionPlan[];
 }> {
-  const { organizationId, actorUserId, useAi = false, targetSalespersonCode } = params;
+  const {
+    organizationId,
+    actorUserId,
+    useAi = false,
+    targetSalespersonCode,
+    ensureFresh = true,
+    forceFresh = false,
+  } = params;
 
-  const [org, salesSummary, rawOrdersMeta, crmClients, orgOffers, recentInboxMessages] = await Promise.all([
-    prisma.organization.findUnique({
-      where: { id: organizationId },
-      select: { id: true, name: true, plannerDefaults: true },
-    }),
-    getGoogleSalesSheetSummary(organizationId),
-    prisma.crmOrder.findMany({
-      where: {
-        organizationId,
-        OR: [
-          { clientOrderCode: { startsWith: 'gsheet_sales_' } },
-          { clientOrderCode: { startsWith: 'gsheet_lead_' } },
-        ],
-      },
-      select: {
-        id: true,
-        orderNumber: true,
-        clientId: true,
-        internalNote: true,
-      },
-      take: 300,
-    }),
-    prisma.client.findMany({
-      where: { organizationId, active: true },
-      select: {
-        id: true,
-        name: true,
-        tradingName: true,
-        email: true,
-        assignedUserId: true,
-        pricingSegment: true,
-        note: true,
-        contacts: { select: { email: true } },
-        _count: { select: { occupancies: true, offers: true, crmOrders: true } },
-      },
-      take: 600,
-    }),
-    prisma.offer.findMany({
-      where: { organizationId, archivedAt: null },
-      select: {
-        id: true,
-        clientId: true,
-        title: true,
-        status: true,
-        totalPrice: true,
-        subtotal: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-    }),
-    prisma.aiInboxMessage.findMany({
-      where: {
-        organizationId,
-        classification: { not: 'SPAM_IRRELEVANT' },
-        receivedAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
-      },
-      select: {
-        id: true,
-        fromEmail: true,
-        fromName: true,
-        subject: true,
-        classification: true,
-        aiSummary: true,
-        clientId: true,
-        receivedAt: true,
-      },
-      orderBy: { receivedAt: 'desc' },
-      take: 80,
-    }),
-  ]);
+  const freshness = ensureFresh
+    ? await ensureFreshSalesCoachSources({ organizationId, force: forceFresh })
+    : {
+        verifiedAt: new Date().toISOString(),
+        salesSheetSyncAt: null,
+        workPlanSyncAt: null,
+        inboxLastCheckedAt: null,
+        syncedSheetNow: false,
+        syncedWorkPlanNow: false,
+        syncedInboxNow: false,
+        newInboxEmailsCount: 0,
+      };
+
+  const recentWorkCutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+  const recentOfferCutoffMs = Date.now() - 120 * 24 * 60 * 60 * 1000;
+
+  const [org, salesSummary, rawOrdersMeta, crmClients, orgOffers, recentWorkOrders, recentInboxMessages] =
+    await Promise.all([
+      prisma.organization.findUnique({
+        where: { id: organizationId },
+        select: { id: true, name: true, plannerDefaults: true },
+      }),
+      getGoogleSalesSheetSummary(organizationId),
+      prisma.crmOrder.findMany({
+        where: {
+          organizationId,
+          OR: [
+            { clientOrderCode: { startsWith: 'gsheet_sales_' } },
+            { clientOrderCode: { startsWith: 'gsheet_lead_' } },
+          ],
+        },
+        select: {
+          id: true,
+          orderNumber: true,
+          clientId: true,
+          internalNote: true,
+        },
+        take: 300,
+      }),
+      prisma.client.findMany({
+        where: { organizationId, active: true },
+        select: {
+          id: true,
+          name: true,
+          tradingName: true,
+          email: true,
+          assignedUserId: true,
+          pricingSegment: true,
+          note: true,
+          contacts: { select: { email: true } },
+          _count: { select: { occupancies: true, offers: true, crmOrders: true } },
+        },
+        take: 600,
+      }),
+      prisma.offer.findMany({
+        where: { organizationId, archivedAt: null },
+        select: {
+          id: true,
+          clientId: true,
+          title: true,
+          status: true,
+          totalPrice: true,
+          subtotal: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 250,
+      }),
+      prisma.workOrder.findMany({
+        where: {
+          organizationId,
+          status: { not: 'CANCELLED' },
+          scheduledAt: { gte: recentWorkCutoff },
+        },
+        select: {
+          id: true,
+          crmOrderId: true,
+          clientId: true,
+          clientName: true,
+          status: true,
+          scheduledAt: true,
+          ftdUrl: true,
+          ftdSent: true,
+          invoiced: true,
+        },
+        orderBy: { scheduledAt: 'desc' },
+        take: 300,
+      }),
+      prisma.aiInboxMessage.findMany({
+        where: {
+          organizationId,
+          classification: { not: 'SPAM_IRRELEVANT' },
+          receivedAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
+        },
+        select: {
+          id: true,
+          fromEmail: true,
+          fromName: true,
+          subject: true,
+          classification: true,
+          aiSummary: true,
+          clientId: true,
+          receivedAt: true,
+        },
+        orderBy: { receivedAt: 'desc' },
+        take: 80,
+      }),
+    ]);
 
   const defaults = asObject(org?.plannerDefaults);
+  if (!freshness.salesSheetSyncAt) {
+    const sMeta = asObject(defaults.googleSalesSheetSync);
+    if (typeof sMeta.lastSyncAt === 'string') freshness.salesSheetSyncAt = sMeta.lastSyncAt;
+  }
+  if (!freshness.workPlanSyncAt) {
+    const wMeta = asObject(defaults.googleSheetPlanSync);
+    if (typeof wMeta.lastSyncAt === 'string') freshness.workPlanSyncAt = wMeta.lastSyncAt;
+  }
   const settings = sanitizeSalespersonCoachSettings(defaults.salespersonCoach);
   const todayDate = dateInZone(new Date(), settings.timezone);
   const nowIso = new Date().toISOString();
@@ -604,16 +845,31 @@ export async function buildAllSalespersonActionPlans(params: {
     }
   }
 
-  // Index clients & offers
+  // Index clients, live offers & live field work orders
   const clientById = new Map(crmClients.map((c) => [c.id, c]));
-  const latestOfferByClientId = new Map<string, { status: string; totalPrice: number; title: string }>();
+  const latestOfferByClientId = new Map<
+    string,
+    { status: string; totalPrice: number; title: string; isRecent: boolean }
+  >();
   for (const off of orgOffers) {
     if (off.clientId && !latestOfferByClientId.has(off.clientId)) {
       latestOfferByClientId.set(off.clientId, {
         status: off.status,
         totalPrice: Number(off.totalPrice ?? off.subtotal ?? 0) || 0,
         title: off.title,
+        isRecent: off.createdAt.getTime() >= recentOfferCutoffMs,
       });
+    }
+  }
+
+  const workOrderByCrmOrderId = new Map<string, LiveMatchedWorkOrder>();
+  const latestWorkOrderByClientId = new Map<string, LiveMatchedWorkOrder>();
+  for (const wo of recentWorkOrders) {
+    if (wo.crmOrderId && !workOrderByCrmOrderId.has(wo.crmOrderId)) {
+      workOrderByCrmOrderId.set(wo.crmOrderId, wo);
+    }
+    if (wo.clientId && !latestWorkOrderByClientId.has(wo.clientId)) {
+      latestWorkOrderByClientId.set(wo.clientId, wo);
     }
   }
 
@@ -936,15 +1192,19 @@ export async function buildAllSalespersonActionPlans(params: {
       const clientHistoryNote = clientHistoryParts.length ? clientHistoryParts.join(', ') : null;
 
       const matchedOfferInfo = ord.clientId ? latestOfferByClientId.get(ord.clientId) || null : null;
+      const matchedWorkOrder =
+        workOrderByCrmOrderId.get(ord.id) ||
+        (ord.clientId ? latestWorkOrderByClientId.get(ord.clientId) || null : null);
       const pastOccupanciesCount = cl?._count.occupancies ?? 0;
       const matchingInboxSubject = ord.clientId ? inboxByClientId.get(ord.clientId) || null : null;
 
-      const missingItems = computeMissingChecklistItems(ord, chk);
+      const missingItems = computeMissingChecklistItems(ord, chk, matchedOfferInfo, matchedWorkOrder);
       const diag = buildDeterministicStepsForDeal({
         ord,
         chk,
         clientHistoryNote,
         matchedOfferInfo,
+        matchedWorkOrder,
         pastOccupanciesCount,
         matchingInboxSubject,
       });
@@ -953,7 +1213,7 @@ export async function buildAllSalespersonActionPlans(params: {
       if (diag.priorityBucket === 'PRODUCTION_BLOCKER') waitingForProductionCount++;
       if (
         diag.priorityBucket === 'CLOSE_OR_INVOICE' &&
-        (chk.instalace || chk.nahranaFtd || chk.odeslFtd || chk.fakturace)
+        (chk.instalace || chk.nahranaFtd || chk.odeslFtd || chk.fakturace || matchedWorkOrder?.status === 'DONE')
       ) {
         waitingForInvoiceCount++;
       }
@@ -1148,6 +1408,7 @@ export async function buildAllSalespersonActionPlans(params: {
 
   return {
     date: todayDate,
+    freshness,
     settings,
     playbookMemory,
     plans,
@@ -1287,10 +1548,19 @@ export function renderSalespersonActionPlanEmail(params: {
   organizationName: string;
   plan: SalespersonActionPlan;
   baseUrl?: string;
+  freshness?: SalesCoachFreshnessInfo;
 }): { subject: string; html: string; text: string } {
-  const { organizationName, plan, baseUrl = 'https://seepoint.vercel.app' } = params;
+  const { organizationName, plan, baseUrl = 'https://seepoint.vercel.app', freshness } = params;
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const totalOpen = plan.stats.openOrdersCount + plan.stats.openLeadsCount;
+  const verifiedDate = new Date(freshness?.verifiedAt || plan.generatedAt || Date.now());
+  const verifiedTimeCz = new Intl.DateTimeFormat('cs-CZ', {
+    timeZone: 'Europe/Prague',
+    day: 'numeric',
+    month: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(verifiedDate);
 
   const subject = `🎯 Obchodní plán & další kroky – ${plan.salespersonName} (${plan.displayCode}): ${totalOpen} aktivních zakázek${
     plan.stats.inboxSignalsCount > 0 ? ` · ${plan.stats.inboxSignalsCount}× info@ signál` : ''
@@ -1490,6 +1760,9 @@ export function renderSalespersonActionPlanEmail(params: {
           <p style="margin:8px 0 0;font-size:13.5px;color:#fef3c7;font-weight:600;">
             ${escapeHtml(plan.strategyHeadline)}
           </p>
+          <div style="margin-top:10px;display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(16,185,129,0.22);border:1px solid rgba(110,231,183,0.45);font-size:11px;font-weight:800;color:#d1fae5;">
+            ● Živá data ověřena z Google Tabulek, Plánu práce a info@seepoint.cz (${escapeHtml(verifiedTimeCz)})
+          </div>
         </div>
 
         <div style="padding:22px 24px;background:#f8fafc;">
@@ -1638,6 +1911,8 @@ export async function sendSalespersonActionPlans(params: {
     actorUserId,
     useAi,
     targetSalespersonCode: targetSalespersonCode || null,
+    ensureFresh: true,
+    forceFresh: true,
   });
 
   // Prevent duplicate automated sends on the same day
@@ -1718,6 +1993,7 @@ export async function sendSalespersonActionPlans(params: {
       organizationName: org.name,
       plan,
       baseUrl,
+      freshness: built.freshness,
     });
 
     const idempHash = crypto

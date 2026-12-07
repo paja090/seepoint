@@ -2428,6 +2428,7 @@ export function TeamAvailability({
         initialSalespersonCode={salesCoachInitialCode}
         onClose={() => setShowSalesCoachModal(false)}
         onNotice={(msg) => setOwnerNotice(msg)}
+        onReload={onReload}
       />
     </div>
   );
