@@ -1397,7 +1397,7 @@ export async function buildAllSalespersonActionPlans(params: {
             await enrichSinglePlanWithGemini({
               apiKey,
               organizationId,
-              userId: actorUserId || 'system',
+              userId: actorUserId || null,
               plan,
               playbookMemory,
             });
@@ -1418,7 +1418,7 @@ export async function buildAllSalespersonActionPlans(params: {
 async function enrichSinglePlanWithGemini(params: {
   apiKey: string;
   organizationId: string;
-  userId: string;
+  userId: string | null;
   plan: SalespersonActionPlan;
   playbookMemory: SalesPlaybookMemory;
 }): Promise<void> {
