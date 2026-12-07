@@ -30,6 +30,7 @@ import { dayRange, plusDays } from '@/lib/planner/time';
 import { plannerRequest } from './api';
 import type { MeetingActionItemDraft, MeetingReportRecord } from '@/lib/planner/team-pulse';
 import { APPROVAL_CATEGORY_LABELS, type ApprovalStatus } from '@/lib/planner/owner-constants';
+import { SalespersonCoachModal } from './SalespersonCoachModal';
 
 function memberInitials(name: string) {
   return name
@@ -55,6 +56,8 @@ export function TeamAvailability({
   const [expandedMembers, setExpandedMembers] = useState<Record<string, boolean>>({});
   const [salesFilter, setSalesFilter] = useState<'ALL' | 'LEADS' | 'PIPELINE' | 'CONFIRMED' | 'COMPLETED'>('ALL');
   const [expandedSalespeople, setExpandedSalespeople] = useState<Record<string, boolean>>({});
+  const [showSalesCoachModal, setShowSalesCoachModal] = useState(false);
+  const [salesCoachInitialCode, setSalesCoachInitialCode] = useState<string | null>(null);
   const [showMeetingModal, setShowMeetingModal] = useState(false);
   const [activeReportDetail, setActiveReportDetail] = useState<MeetingReportRecord | null>(null);
 
@@ -742,6 +745,17 @@ export function TeamAvailability({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSalesCoachInitialCode(null);
+                    setShowSalesCoachModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-slate-900 px-3.5 py-1.5 text-xs font-black text-white hover:bg-indigo-950 shadow-sm"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                  <span>AI Strategie &amp; e-maily obchodníkům</span>
+                </button>
                 <a
                   href="https://docs.google.com/spreadsheets/d/1AdXE894895FfDlkhvp_HMs31x1Te2ZAeZbjZZW9DEKo/edit?gid=311603038#gid=311603038"
                   target="_blank"
@@ -1188,6 +1202,21 @@ export function TeamAvailability({
                               : 'Žádné položky neodpovídají zvolenému filtru.'}
                           </div>
                         )}
+                      </div>
+
+                      {/* PER-SALESPERSON AI STRATEGY & EMAIL BUTTON */}
+                      <div className="mt-3 border-t border-slate-100 pt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSalesCoachInitialCode(sp.code);
+                            setShowSalesCoachModal(true);
+                          }}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-1.5 text-xs font-extrabold text-indigo-950 hover:border-indigo-300 hover:bg-indigo-100/80 transition"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                          <span>Osobní AI strategie, co chybí &amp; poslat plán →</span>
+                        </button>
                       </div>
                     </div>
                   );
@@ -2393,6 +2422,13 @@ export function TeamAvailability({
           </div>
         </div>
       )}
+
+      <SalespersonCoachModal
+        open={showSalesCoachModal}
+        initialSalespersonCode={salesCoachInitialCode}
+        onClose={() => setShowSalesCoachModal(false)}
+        onNotice={(msg) => setOwnerNotice(msg)}
+      />
     </div>
   );
 }

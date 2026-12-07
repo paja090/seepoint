@@ -20,6 +20,11 @@ import {
   syncGooglePlanToWorkOrders,
 } from '@/lib/work/google-sheets-sync';
 import { syncGoogleSalesToCrm } from '@/lib/sales/google-sales-sync';
+import {
+  sanitizeSalespersonCoachSettings,
+  sendSalespersonActionPlans,
+  shouldSendSalesCoachOnDate,
+} from '@/lib/sales/salesperson-coach';
 import { sanitizeOwnerEmailDigestSettings } from '@/lib/planner/owner-reports';
 import { sendOwnerExecutiveDigestForOrganization } from '@/lib/planner/owner-digest-delivery';
 
@@ -104,6 +109,11 @@ async function handleCronExecution(request: Request) {
       skippedAlreadySentCount: number;
       recipientsCount: number;
     };
+    salesCoach?: {
+      date: string;
+      sentCount: number;
+      skippedCount: number;
+    };
   }> = [];
 
   for (const org of organizations) {
@@ -136,6 +146,7 @@ async function handleCronExecution(request: Request) {
             : {};
         const isSeePoint = isSeePointOrganization(org);
         const ownerEmailSettings = sanitizeOwnerEmailDigestSettings(ownerDefaults.ownerEmailDigest, isSeePoint);
+        const salesCoachSettings = sanitizeSalespersonCoachSettings(ownerDefaults.salespersonCoach);
 
         const targetDate = targetDateParam || getTomorrowDateStr(now, settings.timezone);
         const workerLocalHour = getLocalHour(now, settings.timezone);
@@ -143,12 +154,14 @@ async function handleCronExecution(request: Request) {
         const managerTodayDate = dayInZone(now, managerSettings.timezone);
         const ownerLocalHour = getLocalHour(now, ownerEmailSettings.timezone);
         const ownerTodayDate = dayInZone(now, ownerEmailSettings.timezone);
+        const coachLocalHour = getLocalHour(now, salesCoachSettings.timezone);
+        const coachTodayDate = dayInZone(now, salesCoachSettings.timezone);
 
         const canWork = isModuleEnabled(org, 'work');
         const shouldRunWorkers =
           canWork &&
           (isForceRun
-            ? typeParam !== 'manager' && typeParam !== 'owner'
+            ? typeParam !== 'manager' && typeParam !== 'owner' && typeParam !== 'sales_coach'
             : settings.enabled &&
               workerLocalHour === settings.sendHourLocal &&
               !(settings.skipWeekends && isWeekendDate(targetDate)));
@@ -167,10 +180,18 @@ async function handleCronExecution(request: Request) {
             ownerLocalHour === ownerEmailSettings.sendHourLocal &&
             !(ownerEmailSettings.skipWeekends && isWeekendDate(ownerTodayDate));
 
+        const shouldRunSalesCoach =
+          isSeePoint &&
+          (isForceRun
+            ? typeParam === 'sales_coach'
+            : salesCoachSettings.enabled &&
+              coachLocalHour === salesCoachSettings.sendHourLocal &&
+              shouldSendSalesCoachOnDate(coachTodayDate, salesCoachSettings.frequency));
+
         const shouldCheckPlanChanges =
           canWork && !isForceRun && settings.enabled && settings.notifyChanges;
 
-        if (!shouldRunWorkers && !shouldRunManager && !shouldRunOwner) {
+        if (!shouldRunWorkers && !shouldRunManager && !shouldRunOwner && !shouldRunSalesCoach) {
           const changeSummary = shouldCheckPlanChanges
             ? await notifyWorkerPlanChangesForOrganization(org.id, { now }).catch((err) => {
                 console.warn('[cron/daily-briefing] Plan change alerts failed:', err);
@@ -181,9 +202,13 @@ async function handleCronExecution(request: Request) {
             organizationId: org.id,
             organizationName: org.name,
             status: changeSummary && changeSummary.sentCount > 0 ? 'plan_changes_notified' : 'skipped',
-            reason: !settings.enabled && !managerSettings.enabled && !ownerEmailSettings.enabled
-              ? 'briefing_disabled'
-              : `outside_hour_${workerLocalHour}_expected_${settings.sendHourLocal}`,
+            reason:
+              !settings.enabled &&
+              !managerSettings.enabled &&
+              !ownerEmailSettings.enabled &&
+              !salesCoachSettings.enabled
+                ? 'briefing_disabled'
+                : `outside_hour_${workerLocalHour}_expected_${settings.sendHourLocal}`,
             ...(changeSummary
               ? {
                   planChanges: {
@@ -232,6 +257,17 @@ async function handleCronExecution(request: Request) {
             })
           : undefined;
 
+        const salesCoachSummary = shouldRunSalesCoach
+          ? await sendSalespersonActionPlans({
+              organizationId: org.id,
+              isManual: isForceRun,
+              useAi: true,
+            }).catch((err) => {
+              console.warn('[cron/daily-briefing] Salesperson coach email send failed:', err);
+              return undefined;
+            })
+          : undefined;
+
         const changeSummary = shouldCheckPlanChanges
           ? await notifyWorkerPlanChangesForOrganization(org.id, { now }).catch((err) => {
               console.warn('[cron/daily-briefing] Post-briefing plan change alerts failed:', err);
@@ -277,6 +313,15 @@ async function handleCronExecution(request: Request) {
                   sentCount: ownerSummary.sentCount,
                   skippedAlreadySentCount: ownerSummary.skippedAlreadySentCount,
                   recipientsCount: ownerSummary.recipientsCount,
+                },
+              }
+            : {}),
+          ...(salesCoachSummary
+            ? {
+                salesCoach: {
+                  date: salesCoachSummary.date,
+                  sentCount: salesCoachSummary.sentCount,
+                  skippedCount: salesCoachSummary.skippedCount,
                 },
               }
             : {}),
