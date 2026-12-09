@@ -21,6 +21,7 @@ import {
   FileText,
   FolderOpen,
   ArrowRight,
+  Plus,
 } from 'lucide-react';
 import type { NavigationOrderDetail, NavigationPointItem } from '@/lib/navigation/types';
 import {
@@ -36,6 +37,7 @@ import { ActionableResolutionCard } from '@/components/ui/ActionableResolutionCa
 import { NavigationInvoiceModal } from './NavigationInvoiceModal';
 import { NavigationContactModal } from './NavigationContactModal';
 import { NavigationScheduleModal } from './NavigationScheduleModal';
+import { AddNavigationBoardsModal } from './AddNavigationBoardsModal';
 
 export type NavigationTabKey = 'overview' | 'contract' | 'survey' | 'points' | 'graphics' | 'installation' | 'photos' | 'billing' | 'history';
 
@@ -67,19 +69,41 @@ function formatNavigationDate(value: string) {
   return navigationDateFormatter.format(new Date(value));
 }
 
+const VALID_NAV_TABS = new Set<NavigationTabKey>([
+  'overview',
+  'contract',
+  'survey',
+  'points',
+  'graphics',
+  'installation',
+  'photos',
+  'billing',
+  'history',
+]);
+
 export function NavigationOrderDetailView({
   order,
   canInvoice,
   currentDate,
   salesUsers = [],
+  initialTab,
+  initialExpandOpen = false,
 }: {
   order: NavigationOrderDetail;
   canInvoice: boolean;
   currentDate: string;
   salesUsers?: Array<{ id: string; name: string; email: string }>;
+  initialTab?: string;
+  initialExpandOpen?: boolean;
 }) {
+  const resolvedInitialTab: NavigationTabKey =
+    initialTab && VALID_NAV_TABS.has(initialTab as NavigationTabKey)
+      ? (initialTab as NavigationTabKey)
+      : initialExpandOpen
+      ? 'points'
+      : 'overview';
   const [currentOrder, setCurrentOrder] = useState<NavigationOrderDetail>(order);
-  const [activeTab, setActiveTab] = useState<NavigationTabKey>('overview');
+  const [activeTab, setActiveTab] = useState<NavigationTabKey>(resolvedInitialTab);
   const [transitioning, setTransitioning] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -89,6 +113,7 @@ export function NavigationOrderDetailView({
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [showContactModal, setShowContactModal] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [showAddBoardsModal, setShowAddBoardsModal] = useState(initialExpandOpen);
 
   // Quick Installation Date in Montáž Tab
   const [quickInstallationDate, setQuickInstallationDate] = useState(() => {
@@ -503,6 +528,18 @@ export function NavigationOrderDetailView({
                 })}
               </select>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('points');
+                setShowAddBoardsModal(true);
+              }}
+              className="btn bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              title="Přidat k této navigační zakázce další nové navigační tabule"
+            >
+              <Plus size={14} /> Rozšířit tabule
+            </button>
 
             <button
               onClick={() => setShowRevertModal(true)}
@@ -941,9 +978,32 @@ export function NavigationOrderDetailView({
           {/* Tab: Points & Prices */}
           {activeTab === 'points' && (
             <div className="card space-y-4">
-              <div className="flex justify-between items-center">
-                <h3 className="text-base font-bold text-slate-900">Seznam navigačních bodů</h3>
-                <span className="text-xs text-slate-500 font-medium">Kliknutím na „Upravit cenu“ změníte cenu s verzováním od data</span>
+              <div className="flex flex-wrap justify-between items-center gap-3 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Seznam navigačních bodů ({currentOrder.points.length})
+                  </h3>
+                  <span className="text-xs text-slate-500 font-medium">
+                    Kliknutím na „Přidat nové tabule“ rozšíříte zakázku o další nosiče, nebo klikněte na „Upravit cenu“ u bodu.
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/offers/new/navigation?clientId=${encodeURIComponent(currentOrder.clientId)}&expandOrderId=${encodeURIComponent(currentOrder.id)}`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-900 hover:bg-indigo-100 transition"
+                  >
+                    <span>🗺️ Navrhnout rozšíření na mapě (Nabídka)</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddBoardsModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-sky-700 shadow-2xs transition cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    <span>Přidat nové tabule do zakázky</span>
+                  </button>
+                </div>
               </div>
 
               <div className="overflow-x-auto">
@@ -1716,6 +1776,23 @@ export function NavigationOrderDetailView({
           setCurrentOrder(updatedOrder);
           setQuickInstallationDate(updatedOrder.installationDate ? new Date(updatedOrder.installationDate).toISOString().slice(0, 10) : '');
           setSuccessMsg('✅ Termíny a harmonogram zakázky byly úspěšně uloženy.');
+        }}
+      />
+
+      {/* Modal: Expand Order With New Navigation Boards */}
+      <AddNavigationBoardsModal
+        open={showAddBoardsModal}
+        navigationOrderId={currentOrder.id}
+        orderNumber={currentOrder.orderNumber}
+        clientId={currentOrder.clientId}
+        clientName={currentOrder.clientName}
+        defaultCity={currentOrder.targetAddress?.split(',').pop()?.trim() || 'Ostrava'}
+        existingBoardsCount={currentOrder.points.length}
+        onClose={() => setShowAddBoardsModal(false)}
+        onSuccess={(updatedOrder, msg) => {
+          setCurrentOrder(updatedOrder);
+          setActiveTab('points');
+          setSuccessMsg(`✅ ${msg}`);
         }}
       />
 

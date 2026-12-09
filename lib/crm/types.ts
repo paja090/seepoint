@@ -118,6 +118,12 @@ export type CrmOrderRecordItem = {
   note?: string | null;
   internalNote?: string | null;
   assignedUser?: { name: string } | null;
+  navigationOrder?: {
+    id: string;
+    status: string;
+    targetName: string;
+    points?: Array<{ id: string; label?: string; status?: string }>;
+  } | null;
   realizations?: CrmRealizationRecordItem[];
   _count?: { workOrders: number; clientInvoices: number; realizations?: number };
 };
@@ -228,6 +234,7 @@ export type OccupiedSurfaceItem = {
   dateTo?: Date | string | null;
   status: 'ACTIVE' | 'PLANNED' | 'EXPIRED';
   campaignOrOrderName?: string | null;
+  navigationOrderId?: string | null;
   portalToken?: string | null;
 };
 

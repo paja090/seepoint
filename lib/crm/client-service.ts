@@ -333,72 +333,84 @@ export async function getClientProfile(clientId: string) {
     mappedOffers.find((o) => o.portalToken)?.portalToken ||
     null;
 
-  // Build unified list of all occupied surfaces for the client
+  // Build unified list of all occupied surfaces for the client (deduplicated by surfaceId)
   const occupiedSurfaces: OccupiedSurfaceItem[] = [];
+  const coveredSurfaceIds = new Set<string>();
 
-  // 1. From standard Occupancy records
+  // 1. From active & historical Navigation Orders & Points (richest metadata + linked order title)
+  for (const order of client.crmOrders) {
+    const navOrder = order.navigationOrder;
+    const navPoints = navOrder?.points || [];
+    const orderPortalToken = order.offer ? recoverPortalToken(order.offer) : null;
+    for (const point of navPoints) {
+      if (point.surfaceId) {
+        coveredSurfaceIds.add(point.surfaceId);
+      }
+      occupiedSurfaces.push({
+        id: `nav-ord-${point.id}`,
+        sourceType: 'NAVIGATION',
+        title: point.label || (point.pillarNumber ? `Sloup VO ${point.pillarNumber}` : 'Navigační bod'),
+        carrierCode: point.pillarNumber ? `VO ${point.pillarNumber}` : point.carrier?.code || null,
+        mediaType: 'Městská navigace (VO)',
+        variantOrSize: point.variant || '670 × 900 mm',
+        city: point.carrier?.city || 'Ostrava',
+        address: point.address || null,
+        pillarNumber: point.pillarNumber || null,
+        dateFrom: order.dateFrom || navOrder?.rentStart || order.createdAt,
+        dateTo: order.dateTo || navOrder?.rentEnd || null,
+        status: point.status === 'INSTALLED' ? 'ACTIVE' : 'PLANNED',
+        campaignOrOrderName: order.title || order.orderNumber,
+        navigationOrderId: navOrder?.id || null,
+        portalToken: orderPortalToken,
+      });
+    }
+  }
+
+  // 2. From standard Occupancy records (not already covered by a NavigationOrder point)
   for (const occ of client.occupancies) {
+    if (occ.surfaceId && coveredSurfaceIds.has(occ.surfaceId)) continue;
+    if (occ.surfaceId) coveredSurfaceIds.add(occ.surfaceId);
     const dateTo = new Date(occ.dateTo);
     const isExpired = dateTo < new Date();
+    const isNav = occ.surface?.mediaType === 'NAVIGATION_SIGN' || occ.surface?.carrier?.type === 'NAVIGATION';
     occupiedSurfaces.push({
       id: `occ-${occ.id}`,
-      sourceType: 'OCCUPANCY',
+      sourceType: isNav ? 'NAVIGATION' : 'OCCUPANCY',
       title: occ.surface?.carrier?.name || occ.surface?.name || 'Reklamní nosič',
       carrierCode: (occ.surface?.carrier as unknown as { code?: string })?.code || null,
-      mediaType: occ.surface?.mediaType || 'Standardní nosič',
+      mediaType: isNav ? 'Městská navigace (VO)' : occ.surface?.mediaType || 'Standardní nosič',
       variantOrSize: null,
       city: occ.surface?.carrier?.city || null,
       address: occ.surface?.carrier?.street || (occ.surface?.carrier as unknown as { address?: string })?.address || null,
       dateFrom: occ.dateFrom,
       dateTo: occ.dateTo,
       status: isExpired ? 'EXPIRED' : 'ACTIVE',
-      campaignOrOrderName: null,
+      campaignOrOrderName: occ.campaignName || null,
       portalToken: null,
     });
   }
 
-  // 2. From directly assigned surfaces (currentSurfaces)
+  // 3. From directly assigned surfaces (currentSurfaces) not already covered & not OUT_OF_SERVICE
   for (const surf of client.currentSurfaces) {
+    if (coveredSurfaceIds.has(surf.id)) continue;
+    if (surf.status === 'OUT_OF_SERVICE') continue;
     const exists = occupiedSurfaces.some((s) => s.title === (surf.carrier?.name || surf.name));
     if (!exists) {
+      const isNav = surf.mediaType === 'NAVIGATION_SIGN' || surf.carrier?.type === 'NAVIGATION';
       occupiedSurfaces.push({
         id: `surf-${surf.id}`,
-        sourceType: 'CURRENT_SURFACE',
+        sourceType: isNav ? 'NAVIGATION' : 'CURRENT_SURFACE',
         title: surf.carrier?.name || surf.name || 'Přiřazená reklamní plocha',
         carrierCode: (surf.carrier as unknown as { code?: string })?.code || null,
-        mediaType: surf.mediaType || 'Přiřazená plocha',
-        variantOrSize: null,
+        mediaType: isNav ? 'Městská navigace (VO)' : surf.mediaType || 'Přiřazená plocha',
+        variantOrSize: surf.size || null,
         city: surf.carrier?.city || null,
         address: surf.carrier?.street || (surf.carrier as unknown as { address?: string })?.address || null,
-        dateFrom: null,
-        dateTo: null,
+        dateFrom: surf.currentRentStart || null,
+        dateTo: surf.currentRentEnd || null,
         status: 'ACTIVE',
         campaignOrOrderName: 'Dlouhodobé přiřazení nosiče',
         portalToken: null,
-      });
-    }
-  }
-
-  // 3. From active Navigation Orders & Points
-  for (const order of client.crmOrders) {
-    const navPoints = order.navigationOrder?.points || [];
-    const orderPortalToken = order.offer ? recoverPortalToken(order.offer) : null;
-    for (const point of navPoints) {
-      occupiedSurfaces.push({
-        id: `nav-ord-${point.id}`,
-        sourceType: 'NAVIGATION',
-        title: point.label || (point.pillarNumber ? `Sloup VO ${point.pillarNumber}` : 'Navigační bod'),
-        carrierCode: point.pillarNumber ? `VO ${point.pillarNumber}` : null,
-        mediaType: 'Městská navigace (VO)',
-        variantOrSize: point.variant || '670 × 900 mm',
-        city: point.carrier?.city || 'Ostrava',
-        address: point.address || null,
-        pillarNumber: point.pillarNumber || null,
-        dateFrom: order.createdAt,
-        dateTo: null,
-        status: point.status === 'INSTALLED' ? 'ACTIVE' : 'PLANNED',
-        campaignOrOrderName: order.title || order.orderNumber,
-        portalToken: orderPortalToken,
       });
     }
   }

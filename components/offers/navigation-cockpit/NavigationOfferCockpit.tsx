@@ -53,12 +53,32 @@ import { NavigationPricingStep } from './NavigationPricingStep';
 import { NavigationOfferReviewStep } from './NavigationOfferReviewStep';
 import { NavigationCommandBar } from './NavigationCommandBar';
 
+export interface NavigationExpansionContext {
+  navigationOrderId: string;
+  orderNumber: string;
+  clientId: string;
+  clientName: string;
+  city: string;
+  targetName: string;
+  targetAddress: string | null;
+  targetLatitude: number;
+  targetLongitude: number;
+  existingBoards: Array<{
+    id: string;
+    label: string;
+    address: string | null;
+    pillarNumber: string | null;
+    status: string;
+  }>;
+}
+
 export interface NavigationOfferCockpitProps {
   clients: ClientOption[];
   initialOffer?: OfferView;
   initialClientId?: string;
   organizationId?: string;
   initialMode?: 'LOCATION_SELECTION' | 'PRICED_QUOTE';
+  expansionContext?: NavigationExpansionContext | null;
 }
 
 export function NavigationOfferCockpit({
@@ -67,15 +87,27 @@ export function NavigationOfferCockpit({
   initialClientId,
   organizationId,
   initialMode,
+  expansionContext,
 }: NavigationOfferCockpitProps) {
   const router = useRouter();
   const [clients, setClients] = useState<ClientOption[]>(initialClients);
+  const [showExistingBoardsList, setShowExistingBoardsList] = useState(false);
 
   // 1. Core Offer Basics
-  const [clientId, setClientId] = useState(initialOffer?.clientId ?? initialClientId ?? '');
-  const [title, setTitle] = useState(initialOffer?.title ?? 'Navigační kampaň');
-  const [campaignName, setCampaignName] = useState(initialOffer?.campaignName ?? 'Navigační značení');
-  const [city, setCity] = useState(initialOffer?.navigation?.city ?? 'Ostrava');
+  const [clientId, setClientId] = useState(
+    initialOffer?.clientId ?? expansionContext?.clientId ?? initialClientId ?? ''
+  );
+  const [title, setTitle] = useState(
+    initialOffer?.title ??
+      (expansionContext ? `Rozšíření navigace – ${expansionContext.clientName}` : 'Navigační kampaň')
+  );
+  const [campaignName, setCampaignName] = useState(
+    initialOffer?.campaignName ??
+      (expansionContext ? `Rozšíření navigace – ${expansionContext.clientName}` : 'Navigační značení')
+  );
+  const [city, setCity] = useState(
+    initialOffer?.navigation?.city ?? expansionContext?.city ?? 'Ostrava'
+  );
   const [validUntil, setValidUntil] = useState(initialOffer?.validUntil ?? '');
   const [dateFrom, setDateFrom] = useState((initialOffer?.campaignStrategy as Record<string, unknown> | null)?.dateFrom as string ?? '');
   const [dateTo, setDateTo] = useState((initialOffer?.campaignStrategy as Record<string, unknown> | null)?.dateTo as string ?? '');
@@ -131,6 +163,21 @@ export function NavigationOfferCockpit({
         photoUrl: t.photoUrl || null,
         color: (t as { color?: string }).color || TARGET_COLORS[idx % TARGET_COLORS.length],
       }));
+    }
+    if (expansionContext) {
+      return [
+        {
+          id: 'target-1',
+          stableKey: 'target-1',
+          name: expansionContext.targetName || expansionContext.clientName,
+          address: expansionContext.targetAddress || expansionContext.city,
+          latitude: expansionContext.targetLatitude || 49.8346,
+          longitude: expansionContext.targetLongitude || 18.282,
+          note: `Rozšíření stávající navigace (${expansionContext.orderNumber})`,
+          photoUrl: null,
+          color: TARGET_COLORS[0],
+        },
+      ];
     }
     if (initialOffer?.navigation?.targetName) {
       return [
@@ -888,15 +935,79 @@ export function NavigationOfferCockpit({
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Top back navigation link */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
-          href={(savedOfferId || initialOffer?.id) ? `/offers/${savedOfferId || initialOffer?.id}` : '/offers'}
+          href={
+            expansionContext
+              ? `/navigation/orders/${expansionContext.navigationOrderId}`
+              : savedOfferId || initialOffer?.id
+              ? `/offers/${savedOfferId || initialOffer?.id}`
+              : '/offers'
+          }
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition"
         >
           <ArrowLeft size={14} />
-          <span>{(savedOfferId || initialOffer?.id) ? 'Zpět na přehled nabídky' : 'Zpět na přehled nabídek'}</span>
+          <span>
+            {expansionContext
+              ? `Zpět na navigační zakázku ${expansionContext.orderNumber}`
+              : savedOfferId || initialOffer?.id
+              ? 'Zpět na přehled nabídky'
+              : 'Zpět na přehled nabídek'}
+          </span>
         </Link>
       </div>
+
+      {/* EXPANSION MODE BANNER: EXISTING ACTIVE BOARDS OF THE CLIENT */}
+      {expansionContext && (
+        <div className="rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 via-white to-indigo-50/70 p-4 shadow-2xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-sky-600 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">
+                  🧭 Rozšíření stávající navigace klienta
+                </span>
+                <span className="text-xs font-black text-slate-900">
+                  {expansionContext.clientName} ({expansionContext.orderNumber})
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                Klient má již v provozu <strong>{expansionContext.existingBoards.length} navigačních tabulí</strong>. Cíl navigace a město ({expansionContext.city}) jsou předvyplněny – v kroku <strong>Mapa &amp; body</strong> vyberte pouze <strong>nové rozšiřující tabule</strong>.
+              </p>
+            </div>
+
+            {expansionContext.existingBoards.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowExistingBoardsList((v) => !v)}
+                className="rounded-xl border border-sky-200 bg-white px-3 py-1.5 text-xs font-extrabold text-sky-900 hover:bg-sky-50 transition cursor-pointer"
+              >
+                {showExistingBoardsList
+                  ? 'Skrýt stávající tabule ↑'
+                  : `Zobrazit stávajících ${expansionContext.existingBoards.length} tabulí ↓`}
+              </button>
+            )}
+          </div>
+
+          {showExistingBoardsList && expansionContext.existingBoards.length > 0 && (
+            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 border-t border-sky-100 pt-2.5">
+              {expansionContext.existingBoards.map((b, i) => (
+                <div
+                  key={b.id}
+                  className="rounded-xl border border-slate-200/80 bg-white px-2.5 py-1.5 text-[11px] text-slate-700"
+                >
+                  <span className="font-black text-slate-900">
+                    {i + 1}. {b.label}
+                  </span>
+                  {b.pillarNumber ? (
+                    <span className="ml-1 text-[10px] font-mono text-sky-700">(sloup {b.pillarNumber})</span>
+                  ) : null}
+                  {b.address ? <div className="text-[10px] text-slate-500">{b.address}</div> : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Step Header & Prominent Mode Selector */}
       <NavigationOfferStepHeader

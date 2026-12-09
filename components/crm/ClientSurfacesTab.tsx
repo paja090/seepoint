@@ -40,6 +40,7 @@ export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
   const activeCount = surfaces.filter((s) => s.status === 'ACTIVE').length;
   const navCount = surfaces.filter((s) => s.sourceType === 'NAVIGATION').length;
   const standardCount = surfaces.filter((s) => s.sourceType !== 'NAVIGATION').length;
+  const primaryNavOrder = (client.crmOrders || []).find((o) => o.navigationOrder)?.navigationOrder || null;
 
   return (
     <div className="card space-y-4">
@@ -58,39 +59,58 @@ export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
           </p>
         </div>
 
-        {/* Filter Tabs */}
-        {surfaces.length > 0 && (
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setFilter('ALL')}
-              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                filter === 'ALL' ? 'bg-white shadow-xs text-slate-900 font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
+        <div className="flex flex-wrap items-center gap-2">
+          {primaryNavOrder && (
+            <a
+              href={`/navigation/orders/${primaryNavOrder.id}?tab=points&expand=1`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-sky-700 shadow-2xs transition"
             >
-              Vše ({surfaces.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('NAVIGATION')}
-              className={`px-2.5 py-1 rounded-lg transition cursor-pointer flex items-center gap-1 ${
-                filter === 'NAVIGATION' ? 'bg-white shadow-xs text-sky-900 font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Navigation size={12} className="text-sky-600" />
-              <span>Navigace VO ({navCount})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('STANDARD')}
-              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                filter === 'STANDARD' ? 'bg-white shadow-xs text-slate-900 font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Ostatní plochy ({standardCount})
-            </button>
-          </div>
-        )}
+              <span>➕ Přidat nové navigační tabule</span>
+            </a>
+          )}
+          <a
+            href={`/offers/new/navigation?clientId=${encodeURIComponent(client.id)}${
+              primaryNavOrder ? `&expandOrderId=${encodeURIComponent(primaryNavOrder.id)}` : ''
+            }`}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-900 hover:bg-indigo-100 transition"
+          >
+            <span>🗺️ Navrhnout nové tabule v mapě</span>
+          </a>
+
+          {/* Filter Tabs */}
+          {surfaces.length > 0 && (
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setFilter('ALL')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  filter === 'ALL' ? 'bg-white shadow-xs text-slate-900 font-bold' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Vše ({surfaces.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('NAVIGATION')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer flex items-center gap-1 ${
+                  filter === 'NAVIGATION' ? 'bg-white shadow-xs text-sky-900 font-bold' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Navigation size={12} className="text-sky-600" />
+                <span>Navigace VO ({navCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('STANDARD')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  filter === 'STANDARD' ? 'bg-white shadow-xs text-slate-900 font-bold' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Ostatní plochy ({standardCount})
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {filteredSurfaces.length === 0 ? (
@@ -170,7 +190,16 @@ export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
                   </TableCell>
                   <TableCell>
                     {surf.campaignOrOrderName ? (
-                      <span className="text-xs font-medium text-slate-800">{surf.campaignOrOrderName}</span>
+                      surf.navigationOrderId ? (
+                        <a
+                          href={`/navigation/orders/${surf.navigationOrderId}`}
+                          className="text-xs font-bold text-sky-800 hover:underline"
+                        >
+                          {surf.campaignOrOrderName}
+                        </a>
+                      ) : (
+                        <span className="text-xs font-medium text-slate-800">{surf.campaignOrOrderName}</span>
+                      )
                     ) : (
                       <span className="text-xs text-slate-400">-</span>
                     )}
