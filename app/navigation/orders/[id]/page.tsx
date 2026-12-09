@@ -10,11 +10,14 @@ export const dynamic = 'force-dynamic';
 
 export default async function NavigationOrderDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<{ tab?: string; expand?: string }>;
 }) {
   const user = await requirePageAccess('navigationProjects');
   const id = (await params).id;
+  const resolvedSearch = searchParams ? await searchParams : {};
 
   try {
     const [order, salesUsers] = await Promise.all([
@@ -35,6 +38,8 @@ export default async function NavigationOrderDetailPage({
           canInvoice={canInvoiceNavigationOrderRole(user.role)}
           currentDate={new Date().toISOString().slice(0, 10)}
           salesUsers={salesUsers}
+          initialTab={resolvedSearch.tab}
+          initialExpandOpen={resolvedSearch.expand === '1' || resolvedSearch.expand === 'true'}
         />
       </AppShell>
     );

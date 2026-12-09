@@ -161,7 +161,10 @@ export function ClientOrdersTab({
               Evidence zakázek pro koncového klienta včetně vazby na agenturu a pobočku.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button href={`/offers/new/navigation?clientId=${encodeURIComponent(client.id)}`} variant="secondary" className="!text-xs">
+              🧭 Nová navigační nabídka (v mapě)
+            </Button>
             <Button href="/clients/orders" variant="secondary" className="!text-xs">
               📋 Všechny zakázky & agentury
             </Button>
@@ -177,7 +180,7 @@ export function ClientOrdersTab({
             description="Klient zatím nemá založenou žádnou zakázku. Můžete ji založit tlačítkem výše nebo převést z nabídky."
           />
         ) : (
-          <Table minWidth="min-w-[1040px]">
+          <Table minWidth="min-w-[1080px]">
             <TableHead>
               <tr>
                 <TableHeaderCell>Číslo zakázky / Název</TableHeaderCell>
@@ -186,8 +189,8 @@ export function ClientOrdersTab({
                 <TableHeaderCell>Typ / Stav</TableHeaderCell>
                 <TableHeaderCell>Cena zakázky</TableHeaderCell>
                 <TableHeaderCell>Obchodník</TableHeaderCell>
-                <TableHeaderCell>Realizace</TableHeaderCell>
-                <TableHeaderCell className="text-right">Akce</TableHeaderCell>
+                <TableHeaderCell>Realizace / Tabule</TableHeaderCell>
+                <TableHeaderCell className="text-right">Akce & Rozšíření</TableHeaderCell>
               </tr>
             </TableHead>
             <tbody>
@@ -201,14 +204,34 @@ export function ClientOrdersTab({
                       .filter((v): v is string => Boolean(v))
                   )
                 );
+                const navOrd = order.navigationOrder || null;
+                const isHistoricalNav = Boolean(order.clientOrderCode?.startsWith('HIST-NAV-'));
+                const navBoardsCount =
+                  navOrd?.points?.length || order.realizations?.length || order._count?.realizations || 0;
 
                 return (
                   <tr key={order.id} className="hover:bg-slate-50/70">
                     <TableCell>
-                      <div className="font-bold text-slate-900">{order.title}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {navOrd ? (
+                          <a
+                            href={`/navigation/orders/${navOrd.id}`}
+                            className="font-bold text-slate-900 hover:text-sky-700 hover:underline"
+                          >
+                            {order.title}
+                          </a>
+                        ) : (
+                          <span className="font-bold text-slate-900">{order.title}</span>
+                        )}
+                        {isHistoricalNav && (
+                          <span className="inline-flex items-center rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-900">
+                            🏛️ Historická (v provozu)
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs text-slate-500 font-mono">
                         {order.orderNumber}
-                        {order.clientOrderCode ? ` · OBJ: ${order.clientOrderCode}` : ''}
+                        {order.clientOrderCode && !isHistoricalNav ? ` · OBJ: ${order.clientOrderCode}` : ''}
                       </div>
                     </TableCell>
                     <TableCell>
@@ -262,19 +285,47 @@ export function ClientOrdersTab({
                       </div>
                     </TableCell>
                     <TableCell className="font-bold">
-                      {order.totalPrice ? `${Number(order.totalPrice).toLocaleString('cs-CZ')} Kč` : '-'}
+                      {order.totalPrice && Number(order.totalPrice) > 0
+                        ? `${Number(order.totalPrice).toLocaleString('cs-CZ')} Kč`
+                        : isHistoricalNav
+                        ? 'Dle hist. smlouvy'
+                        : '-'}
                     </TableCell>
                     <TableCell>{order.assignedUser?.name || '-'}</TableCell>
                     <TableCell>
                       <div className="flex flex-col gap-1">
-                        <span className="text-xs font-medium bg-slate-100 px-2 py-0.5 rounded border border-slate-200 w-fit">
-                          {order.realizations?.length || order._count?.realizations || 0} pozic
+                        <span className="text-xs font-bold bg-sky-50 text-sky-900 px-2 py-0.5 rounded border border-sky-200 w-fit">
+                          {navOrd ? `🧭 ${navBoardsCount} tabulí` : `${navBoardsCount} pozic`}
                         </span>
                         <span className="text-[11px] text-slate-500">{order._count?.workOrders || 0} příkazů</span>
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        {navOrd && (
+                          <>
+                            <a
+                              href={`/navigation/orders/${navOrd.id}?tab=points&expand=1`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-sky-700 transition shadow-2xs"
+                              title="Přidat 1 nebo více nových navigačních tabulí přímo do této zakázky"
+                            >
+                              ➕ Rozšířit tabule
+                            </a>
+                            <a
+                              href={`/offers/new/navigation?clientId=${encodeURIComponent(client.id)}&expandOrderId=${encodeURIComponent(navOrd.id)}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition"
+                              title="Navrhnout nové navigační tabule vizuálně na mapě jako nabídku pro klienta"
+                            >
+                              🗺️ Návrh v mapě
+                            </a>
+                            <a
+                              href={`/navigation/orders/${navOrd.id}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-800 hover:bg-sky-100 transition"
+                            >
+                              🧭 Detail
+                            </a>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditModal(order)}
