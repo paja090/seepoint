@@ -84,6 +84,7 @@ export async function listNavigationOrders(
         OR: [
           { assignedUserId: user.id },
           { offer: { is: { createdByUserId: user.id } } },
+          { AND: [{ assignedUserId: null }, { offerId: null }] },
         ],
       },
     };
@@ -183,6 +184,7 @@ export async function getNavigationDashboardStats(user: CurrentUser): Promise<Na
         OR: [
           { assignedUserId: user.id },
           { offer: { is: { createdByUserId: user.id } } },
+          { AND: [{ assignedUserId: null }, { offerId: null }] },
         ],
       },
     };
@@ -236,6 +238,7 @@ export async function getNavigationAttentionAlerts(user: CurrentUser): Promise<A
         OR: [
           { assignedUserId: user.id },
           { offer: { is: { createdByUserId: user.id } } },
+          { AND: [{ assignedUserId: null }, { offerId: null }] },
         ],
       },
     };
@@ -396,8 +399,10 @@ export async function getNavigationAttentionAlerts(user: CurrentUser): Promise<A
 }
 
 export async function getNavigationOrderDetail(id: string, user: CurrentUser): Promise<NavigationOrderDetail> {
-  const o = await prisma.navigationOrder.findUnique({
-    where: { id },
+  const o = await prisma.navigationOrder.findFirst({
+    where: {
+      OR: [{ id }, { crmOrderId: id }],
+    },
     include: {
       crmOrder: {
         include: {
@@ -420,7 +425,7 @@ export async function getNavigationOrderDetail(id: string, user: CurrentUser): P
       },
       points: {
         include: {
-          carrier: { select: { id: true, code: true, name: true } },
+          carrier: { select: { id: true, code: true, name: true, city: true, latitude: true, longitude: true } },
           surface: { select: { id: true, name: true } },
           installedPhoto: { select: { id: true, url: true } },
         },
@@ -439,7 +444,8 @@ export async function getNavigationOrderDetail(id: string, user: CurrentUser): P
     throw new NavigationServiceError('Navigační zakázka nebyla nalezena.', 'NOT_FOUND');
   }
 
-  if (user.role === 'SALES' && o.crmOrder.assignedUserId !== user.id) {
+  const isUnassignedHistorical = o.crmOrder.assignedUserId === null && o.crmOrder.offerId === null;
+  if (user.role === 'SALES' && o.crmOrder.assignedUserId !== user.id && !isUnassignedHistorical) {
     const isOfferOwner = o.crmOrder.offerId
       ? Boolean(await prisma.offer.findFirst({ where: { id: o.crmOrder.offerId, createdByUserId: user.id } }))
       : false;
@@ -508,12 +514,18 @@ export async function getNavigationOrderDetail(id: string, user: CurrentUser): P
     points: o.points.map((p) => ({
       id: p.id,
       label: p.label,
-      latitude: p.latitude,
-      longitude: p.longitude,
+      latitude:
+        typeof p.latitude === 'number' && Math.abs(p.latitude) > 0.01
+          ? p.latitude
+          : p.carrier?.latitude ?? p.latitude,
+      longitude:
+        typeof p.longitude === 'number' && Math.abs(p.longitude) > 0.01
+          ? p.longitude
+          : p.carrier?.longitude ?? p.longitude,
       address: p.address,
       navigationType: p.navigationType,
       variant: p.variant,
-      orientation: p.orientation,
+      orientation: p.orientation || p.arrowDirection,
       quantity: Number(p.quantity),
       unitPrice: Number(p.unitPrice),
       installationPrice: Number(p.installationPrice),
@@ -527,6 +539,8 @@ export async function getNavigationOrderDetail(id: string, user: CurrentUser): P
       surfaceId: p.surfaceId,
       installedPhotoId: p.installedPhotoId,
       carrierCode: p.carrier?.code || null,
+      pillarNumber: p.pillarNumber || null,
+      city: p.carrier?.city || null,
       surfaceName: p.surface?.name || null,
       installedPhotoUrl: p.installedPhoto?.url || null,
     })),

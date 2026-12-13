@@ -356,6 +356,15 @@ export async function getClientProfile(clientId: string) {
         city: point.carrier?.city || 'Ostrava',
         address: point.address || null,
         pillarNumber: point.pillarNumber || null,
+        latitude:
+          typeof point.latitude === 'number' && Math.abs(point.latitude) > 0.01
+            ? point.latitude
+            : point.carrier?.latitude ?? null,
+        longitude:
+          typeof point.longitude === 'number' && Math.abs(point.longitude) > 0.01
+            ? point.longitude
+            : point.carrier?.longitude ?? null,
+        arrowDirection: point.arrowDirection || point.orientation || null,
         dateFrom: order.dateFrom || navOrder?.rentStart || order.createdAt,
         dateTo: order.dateTo || navOrder?.rentEnd || null,
         status: point.status === 'INSTALLED' ? 'ACTIVE' : 'PLANNED',
@@ -382,6 +391,8 @@ export async function getClientProfile(clientId: string) {
       variantOrSize: null,
       city: occ.surface?.carrier?.city || null,
       address: occ.surface?.carrier?.street || (occ.surface?.carrier as unknown as { address?: string })?.address || null,
+      latitude: occ.surface?.carrier?.latitude ?? null,
+      longitude: occ.surface?.carrier?.longitude ?? null,
       dateFrom: occ.dateFrom,
       dateTo: occ.dateTo,
       status: isExpired ? 'EXPIRED' : 'ACTIVE',
@@ -406,6 +417,9 @@ export async function getClientProfile(clientId: string) {
         variantOrSize: surf.size || null,
         city: surf.carrier?.city || null,
         address: surf.carrier?.street || (surf.carrier as unknown as { address?: string })?.address || null,
+        latitude: surf.carrier?.latitude ?? null,
+        longitude: surf.carrier?.longitude ?? null,
+        arrowDirection: surf.carrier?.placementDescription ?? null,
         dateFrom: surf.currentRentStart || null,
         dateTo: surf.currentRentEnd || null,
         status: 'ACTIVE',
@@ -434,6 +448,9 @@ export async function getClientProfile(clientId: string) {
             city: point.carrier?.city || 'Ostrava',
             address: point.address || null,
             pillarNumber: point.pillarNumber || null,
+            latitude: point.latitude ?? null,
+            longitude: point.longitude ?? null,
+            arrowDirection: point.arrowDirection || point.orientation || null,
             dateFrom: offer.createdAt,
             dateTo: null,
             status: offer.status === 'ACCEPTED' ? 'ACTIVE' : 'PLANNED',
@@ -468,7 +485,7 @@ export async function getClientProfile(clientId: string) {
     return daysLeft >= 0 && daysLeft <= 90;
   });
 
-  return {
+  const rawResult = {
     ...client,
     offers: mappedOffers,
     crmOrders: mappedOrders,
@@ -489,4 +506,34 @@ export async function getClientProfile(clientId: string) {
       expiringContractsCount: expiringContracts.length,
     },
   };
+
+  return toPlainRscValue(rawResult);
+}
+
+/**
+ * Recursively converts Prisma Decimal, BigInt, and Date instances into plain
+ * RSC-serializable JS values so Server Components never crash when passing
+ * CRM profiles to Client Components.
+ */
+export function toPlainRscValue<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'bigint') {
+    return Number(value) as unknown as T;
+  }
+  if (typeof value !== 'object') return value;
+  if (value instanceof Date) {
+    return value.toISOString() as unknown as T;
+  }
+  const maybeDecimal = value as unknown as { toNumber?: () => number; d?: unknown; s?: unknown; e?: unknown };
+  if (typeof maybeDecimal.toNumber === 'function') {
+    return maybeDecimal.toNumber() as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => toPlainRscValue(item)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = toPlainRscValue(v);
+  }
+  return out as T;
 }

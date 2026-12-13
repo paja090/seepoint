@@ -3,10 +3,16 @@
 import { useState } from 'react';
 import { Table, TableHead, TableHeaderCell, TableCell, EmptyState } from '@/components/ui';
 import { ClientProfileData, OccupiedSurfaceItem } from '@/lib/crm/types';
-import { MapPin, Navigation, ExternalLink, Globe, CheckCircle2, Clock } from 'lucide-react';
+import { MapPin, Navigation, ExternalLink, Globe, CheckCircle2, Clock, Map as MapIcon } from 'lucide-react';
+import {
+  GoogleNavigationOfferMap,
+  type ExistingInstalledMapBoardItem,
+} from '@/components/offers/GoogleNavigationOfferMap';
 
 export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
   const [filter, setFilter] = useState<'ALL' | 'NAVIGATION' | 'STANDARD'>('ALL');
+  const [showMap, setShowMap] = useState(true);
+  const [focusedSurfaceId, setFocusedSurfaceId] = useState<string | null>(null);
 
   // Unified surfaces provided by client-service
   const surfaces: OccupiedSurfaceItem[] = client.occupiedSurfaces && client.occupiedSurfaces.length > 0
@@ -37,6 +43,32 @@ export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
     return true;
   });
 
+  const mapBoards: ExistingInstalledMapBoardItem[] = filteredSurfaces
+    .filter(
+      (s) =>
+        s.status !== 'EXPIRED' &&
+        typeof s.latitude === 'number' &&
+        typeof s.longitude === 'number' &&
+        Number.isFinite(s.latitude) &&
+        Number.isFinite(s.longitude) &&
+        Math.abs(s.latitude) > 0.01 &&
+        Math.abs(s.longitude) > 0.01
+    )
+    .map((s) => ({
+      id: s.id,
+      label: s.title,
+      latitude: s.latitude as number,
+      longitude: s.longitude as number,
+      address: s.address || null,
+      city: s.city || null,
+      pillarNumber: s.pillarNumber || null,
+      carrierCode: s.carrierCode || null,
+      orientation: s.arrowDirection || null,
+      status: s.status,
+      orderNumber: s.campaignOrOrderName || null,
+      navigationOrderId: s.navigationOrderId || null,
+    }));
+
   const activeCount = surfaces.filter((s) => s.status === 'ACTIVE').length;
   const navCount = surfaces.filter((s) => s.sourceType === 'NAVIGATION').length;
   const standardCount = surfaces.filter((s) => s.sourceType !== 'NAVIGATION').length;
@@ -60,6 +92,20 @@ export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {mapBoards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowMap((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                showMap
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <MapIcon size={13} className="text-emerald-600" />
+              <span>{showMap ? `Skrýt mapu (${mapBoards.length})` : `Zobrazit na mapě (${mapBoards.length})`}</span>
+            </button>
+          )}
           {primaryNavOrder && (
             <a
               href={`/navigation/orders/${primaryNavOrder.id}?tab=points&expand=1`}
@@ -113,6 +159,21 @@ export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
         </div>
       </div>
 
+      {showMap && mapBoards.length > 0 && (
+        <GoogleNavigationOfferMap
+          compact={true}
+          readOnly={true}
+          mode="point"
+          existingInstalledPoints={mapBoards}
+          focusedExistingPointId={focusedSurfaceId}
+          onExistingPointClick={(b) => setFocusedSurfaceId(b.id)}
+          points={[]}
+          onTargetSelect={() => {}}
+          onPointMove={() => {}}
+          onMapClick={() => {}}
+        />
+      )}
+
       {filteredSurfaces.length === 0 ? (
         <EmptyState
           title="Žádné evidované plochy"
@@ -140,9 +201,21 @@ export function ClientSurfacesTab({ client }: { client: ClientProfileData }) {
             {filteredSurfaces.map((surf) => {
               const dateFromStr = surf.dateFrom ? new Date(surf.dateFrom).toLocaleDateString('cs-CZ') : null;
               const dateToStr = surf.dateTo ? new Date(surf.dateTo).toLocaleDateString('cs-CZ') : null;
+              const isFocusedRow = focusedSurfaceId === surf.id;
 
               return (
-                <tr key={surf.id} className="hover:bg-slate-50/70 transition">
+                <tr
+                  key={surf.id}
+                  onClick={() => {
+                    if (typeof surf.latitude === 'number' && Math.abs(surf.latitude) > 0.01) {
+                      setShowMap(true);
+                      setFocusedSurfaceId(surf.id);
+                    }
+                  }}
+                  className={`transition ${
+                    typeof surf.latitude === 'number' && Math.abs(surf.latitude) > 0.01 ? 'cursor-pointer' : ''
+                  } ${isFocusedRow ? 'bg-emerald-50/90' : 'hover:bg-slate-50/70'}`}
+                >
                   <TableCell>
                     <div className="flex items-start gap-2">
                       {surf.sourceType === 'NAVIGATION' ? (

@@ -38,6 +38,10 @@ import { NavigationInvoiceModal } from './NavigationInvoiceModal';
 import { NavigationContactModal } from './NavigationContactModal';
 import { NavigationScheduleModal } from './NavigationScheduleModal';
 import { AddNavigationBoardsModal } from './AddNavigationBoardsModal';
+import {
+  GoogleNavigationOfferMap,
+  type ExistingInstalledMapBoardItem,
+} from '@/components/offers/GoogleNavigationOfferMap';
 
 export type NavigationTabKey = 'overview' | 'contract' | 'survey' | 'points' | 'graphics' | 'installation' | 'photos' | 'billing' | 'history';
 
@@ -114,6 +118,44 @@ export function NavigationOrderDetailView({
   const [showContactModal, setShowContactModal] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [showAddBoardsModal, setShowAddBoardsModal] = useState(initialExpandOpen);
+  const [focusedMapBoardId, setFocusedMapBoardId] = useState<string | null>(null);
+
+  const existingMapBoards: ExistingInstalledMapBoardItem[] = currentOrder.points
+    .filter(
+      (p) =>
+        typeof p.latitude === 'number' &&
+        typeof p.longitude === 'number' &&
+        Number.isFinite(p.latitude) &&
+        Number.isFinite(p.longitude) &&
+        Math.abs(p.latitude) > 0.01 &&
+        Math.abs(p.longitude) > 0.01
+    )
+    .map((p) => ({
+      id: p.id,
+      label: p.label,
+      latitude: p.latitude,
+      longitude: p.longitude,
+      address: p.address || null,
+      city: p.city || currentOrder.targetAddress?.split(',').pop()?.trim() || 'Ostrava',
+      pillarNumber: p.pillarNumber || null,
+      carrierCode: p.carrierCode || null,
+      orientation: p.orientation || null,
+      status: p.status,
+      orderNumber: currentOrder.orderNumber,
+      navigationOrderId: currentOrder.id,
+    }));
+
+  const orderMapTarget =
+    typeof currentOrder.targetLatitude === 'number' &&
+    typeof currentOrder.targetLongitude === 'number' &&
+    Math.abs(currentOrder.targetLatitude) > 0.01
+      ? {
+          label: currentOrder.targetName,
+          address: currentOrder.targetAddress || undefined,
+          latitude: currentOrder.targetLatitude,
+          longitude: currentOrder.targetLongitude,
+        }
+      : undefined;
 
   // Quick Installation Date in Montáž Tab
   const [quickInstallationDate, setQuickInstallationDate] = useState(() => {
@@ -805,6 +847,52 @@ export function NavigationOrderDetailView({
                   </p>
                 )}
               </div>
+
+              {/* Interactive Map of Hanging Boards in Overview */}
+              {existingMapBoards.length > 0 && (
+                <div className="card space-y-3 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <MapPin size={18} className="text-emerald-600" />
+                        <span>Mapa visících navigačních tabulí v terénu ({existingMapBoards.length} ks)</span>
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Zelené špendlíky (✓1–✓{existingMapBoards.length}) zobrazují aktuálně visící tabule klienta. Kliknutím na špendlík otevřete detail a 360° Street View.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/offers/new/navigation?clientId=${encodeURIComponent(currentOrder.clientId)}&expandOrderId=${encodeURIComponent(currentOrder.id)}`}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-900 hover:bg-indigo-100 transition"
+                      >
+                        🗺️ Navrhnout rozšíření v mapě (Nabídka)
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddBoardsModal(true)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-sky-700 transition cursor-pointer"
+                      >
+                        <Plus size={14} /> Přidat nové tabule
+                      </button>
+                    </div>
+                  </div>
+
+                  <GoogleNavigationOfferMap
+                    compact={true}
+                    readOnly={true}
+                    mode="point"
+                    target={orderMapTarget}
+                    existingInstalledPoints={existingMapBoards}
+                    focusedExistingPointId={focusedMapBoardId}
+                    onExistingPointClick={(b) => setFocusedMapBoardId(b.id)}
+                    points={[]}
+                    onTargetSelect={() => {}}
+                    onPointMove={() => {}}
+                    onMapClick={() => {}}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -1006,6 +1094,22 @@ export function NavigationOrderDetailView({
                 </div>
               </div>
 
+              {existingMapBoards.length > 0 && (
+                <GoogleNavigationOfferMap
+                  compact={true}
+                  readOnly={true}
+                  mode="point"
+                  target={orderMapTarget}
+                  existingInstalledPoints={existingMapBoards}
+                  focusedExistingPointId={focusedMapBoardId}
+                  onExistingPointClick={(b) => setFocusedMapBoardId(b.id)}
+                  points={[]}
+                  onTargetSelect={() => {}}
+                  onPointMove={() => {}}
+                  onMapClick={() => {}}
+                />
+              )}
+
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs text-slate-700">
                   <thead className="bg-slate-50 text-[11px] uppercase font-bold text-slate-500 border-b border-slate-200">
@@ -1016,14 +1120,23 @@ export function NavigationOrderDetailView({
                       <th className="p-3">Vybraný bod / Pozice</th>
                       <th className="p-3">Množství</th>
                       <th className="p-3">Cena za ks</th>
-                      <th className="p-3">Celkem без DPH</th>
+                      <th className="p-3">Celkem bez DPH</th>
                       <th className="p-3 text-right">Akce</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {currentOrder.points.map((p, idx) => (
-                      <tr key={p.id} className="hover:bg-slate-50/70">
-                        <td className="p-3 font-bold text-slate-500">{idx + 1}</td>
+                      <tr
+                        key={p.id}
+                        onClick={() => setFocusedMapBoardId(p.id)}
+                        className={`cursor-pointer transition ${
+                          focusedMapBoardId === p.id
+                            ? 'bg-emerald-50/90 ring-1 ring-inset ring-emerald-300'
+                            : 'hover:bg-slate-50/70'
+                        }`}
+                        title="Kliknutím vycentrujete tento bod na mapě výše"
+                      >
+                        <td className="p-3 font-bold text-emerald-700">✓{idx + 1}</td>
                         <td className="p-3 font-bold text-slate-900">{p.label}</td>
                         <td className="p-3">
                           <div>{p.navigationType}</div>
@@ -1786,8 +1899,14 @@ export function NavigationOrderDetailView({
         orderNumber={currentOrder.orderNumber}
         clientId={currentOrder.clientId}
         clientName={currentOrder.clientName}
-        defaultCity={currentOrder.targetAddress?.split(',').pop()?.trim() || 'Ostrava'}
+        defaultCity={
+          existingMapBoards[0]?.city ||
+          currentOrder.targetAddress?.split(',').pop()?.trim() ||
+          'Ostrava'
+        }
         existingBoardsCount={currentOrder.points.length}
+        existingBoards={existingMapBoards}
+        target={orderMapTarget}
         onClose={() => setShowAddBoardsModal(false)}
         onSuccess={(updatedOrder, msg) => {
           setCurrentOrder(updatedOrder);

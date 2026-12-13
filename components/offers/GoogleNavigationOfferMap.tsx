@@ -1,12 +1,18 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, MapPin, AlertCircle, RefreshCw, Layers } from 'lucide-react';
-import { NavigationPointMap, type NavigationMapPoint } from './NavigationPointMap';
+import { Search, MapPin, AlertCircle, RefreshCw, Layers, Eye, ExternalLink, X } from 'lucide-react';
+import {
+  NavigationPointMap,
+  type NavigationMapPoint,
+  type ExistingInstalledMapBoardItem,
+} from './NavigationPointMap';
 import { OSTRAVA_RESTRICTED_ZONES_GEOJSON } from '@/lib/maps/ostrava-restricted-zones-data';
 import { OSTRAVA_HERITAGE_ZONES_GEOJSON } from '@/lib/maps/ostrava-heritage-zones-data';
 import { getPointPinColor, getPointPinVisual } from '@/lib/offers/navigation-carrier-types';
 import { evaluateNavigationZoning } from '@/lib/ai-offers/navigation-constraints';
+
+export type { ExistingInstalledMapBoardItem };
 
 declare global {
   interface Window {
@@ -91,6 +97,7 @@ export function GoogleNavigationOfferMap({
   target,
   targets,
   points,
+  existingInstalledPoints = [],
   mode,
   onTargetSelect,
   onPointMove,
@@ -103,11 +110,14 @@ export function GoogleNavigationOfferMap({
   onSuggestedPoints,
   selectedPointId,
   selectedPointIds,
+  focusedExistingPointId,
   onPointClick,
+  onExistingPointClick,
 }: {
   target?: NavigationMapTarget;
   targets?: NavigationMapTarget[];
   points: GoogleOfferMapPoint[];
+  existingInstalledPoints?: ExistingInstalledMapBoardItem[];
   mode: 'target' | 'point';
   onTargetSelect: (place: { label: string; address: string; latitude: number; longitude: number; placeId?: string }, targetId?: string) => void;
   onPointMove: (id: string, latitude: number, longitude: number, calculatedDistanceMeters?: number, polyline?: string, address?: string) => void;
@@ -120,7 +130,9 @@ export function GoogleNavigationOfferMap({
   onSuggestedPoints?: (points: SuggestedNavigationPoint[], error?: string) => void;
   selectedPointId?: string | null;
   selectedPointIds?: string[];
+  focusedExistingPointId?: string | null;
   onPointClick?: (id: string) => void;
+  onExistingPointClick?: (board: ExistingInstalledMapBoardItem) => void;
 }) {
   const apiKey =
     process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
@@ -137,6 +149,11 @@ export function GoogleNavigationOfferMap({
   const [loadError, setLoadError] = useState(false);
   const [showRestrictedZones, setShowRestrictedZones] = useState(false);
   const [showHeritageZones, setShowHeritageZones] = useState(true);
+  const [showExistingInstalled, setShowExistingInstalled] = useState(true);
+  const [activeExistingBoard, setActiveExistingBoard] = useState<{
+    board: ExistingInstalledMapBoardItem;
+    index: number;
+  } | null>(null);
   const [mapType, setMapType] = useState<'roadmap' | 'hybrid' | 'terrain'>('roadmap');
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -144,6 +161,7 @@ export function GoogleNavigationOfferMap({
   const markersRef = useRef<Array<{ setMap: (map: unknown) => void }>>([]);
   const polylinesRef = useRef<Array<{ setMap: (map: unknown) => void }>>([]);
   const suggestionKeyRef = useRef('');
+  const lastAutoFitKeyRef = useRef('');
   const callbacksRef = useRef({ onMapClick, onTargetSelect, readOnly });
   useEffect(() => {
     callbacksRef.current = { onMapClick, onTargetSelect, readOnly };
@@ -616,10 +634,68 @@ export function GoogleNavigationOfferMap({
       }
     }
 
+    // 1b. Existing Installed ("Už visí v terénu") Navigation Boards (Emerald Green Pins)
+    const validExistingPoints = existingInstalledPoints.filter(
+      (b) =>
+        typeof b.latitude === 'number' &&
+        typeof b.longitude === 'number' &&
+        Number.isFinite(b.latitude) &&
+        Number.isFinite(b.longitude) &&
+        Math.abs(b.latitude) > 0.01 &&
+        Math.abs(b.longitude) > 0.01
+    );
+
+    let hasAnyBoundPoint = effectiveTargets.length > 0;
+
+    if (showExistingInstalled) {
+      validExistingPoints.forEach((board, exIdx) => {
+        const exPos = { lat: board.latitude, lng: board.longitude };
+        bounds.extend(exPos);
+        hasAnyBoundPoint = true;
+
+        const isFocusedExisting =
+          focusedExistingPointId === board.id || activeExistingBoard?.board.id === board.id;
+
+        const existingMarker = new googleMaps.Marker({
+          position: exPos,
+          map,
+          title: `🟢 UŽ VISÍ #${exIdx + 1}: ${board.label}${
+            board.pillarNumber ? ` (Sloup VO ${board.pillarNumber})` : ''
+          }${board.address ? ` – ${board.address}` : ''}`,
+          draggable: false,
+          zIndex: isFocusedExisting ? 95000 : 320 + exIdx,
+          label: {
+            text: `✓${exIdx + 1}`,
+            color: '#ffffff',
+            fontWeight: '900',
+            fontSize: isFocusedExisting ? '13px' : '11px',
+          },
+          icon: {
+            path: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z',
+            fillColor: isFocusedExisting ? '#047857' : '#059669',
+            fillOpacity: 1,
+            strokeColor: isFocusedExisting ? '#fde047' : '#ffffff',
+            strokeWeight: isFocusedExisting ? 3.5 : 2.5,
+            scale: isFocusedExisting ? 2.65 : 2.15,
+            anchor: new googleMaps.Point(12, 22),
+            labelOrigin: new googleMaps.Point(12, 9),
+          },
+        });
+
+        existingMarker.addListener('click', () => {
+          setActiveExistingBoard({ board, index: exIdx });
+          onExistingPointClick?.(board);
+        });
+
+        markersRef.current.push(existingMarker);
+      });
+    }
+
     // 2. Navigation Points Markers & Route Polylines
     points.forEach((point, index) => {
       const pointPos = { lat: point.latitude, lng: point.longitude };
       bounds.extend(pointPos);
+      hasAnyBoundPoint = true;
       const isFocused = selectedPointId === point.id;
       const isChosen = selectedPointIds ? selectedPointIds.includes(point.id) : true;
 
@@ -658,6 +734,7 @@ export function GoogleNavigationOfferMap({
       });
 
       marker.addListener('click', () => {
+        setActiveExistingBoard(null);
         if (onPointClick) {
           onPointClick(point.id);
         }
@@ -708,6 +785,7 @@ export function GoogleNavigationOfferMap({
     if (userLocation) {
       const userPos = { lat: userLocation.latitude, lng: userLocation.longitude };
       bounds.extend(userPos);
+      hasAnyBoundPoint = true;
 
       const userMarker = new googleMaps.Marker({
         position: userPos,
@@ -733,12 +811,50 @@ export function GoogleNavigationOfferMap({
       markersRef.current.push(userMarker);
     }
 
-    if (!selectedPointId && (points.length > 0 || target || userLocation) && (map as { fitBounds: (b: unknown, opts: unknown) => void }).fitBounds) {
-      (map as { fitBounds: (b: unknown, opts: unknown) => void }).fitBounds(bounds, { top: 50, bottom: 50, left: 50, right: 50 });
-    }
-  }, [mapsLoaded, target, targets, points, userLocation, onMapClick, onPointMove, onTargetSelect, readOnly, selectedPointId, selectedPointIds, onPointClick, showRestrictedZones, showHeritageZones]);
+    const targetSig = effectiveTargets
+      .map((t) => `${t.latitude.toFixed(4)},${t.longitude.toFixed(4)}`)
+      .join('|');
+    const existingSig = showExistingInstalled
+      ? `${validExistingPoints.length}:${validExistingPoints[0]?.id || ''}`
+      : 'hidden';
+    const autoFitKey = `${targetSig}::${existingSig}::ro:${readOnly ? points.length : 0}`;
 
-  // Center/Pan smoothly to selected point when it changes
+    if (
+      hasAnyBoundPoint &&
+      lastAutoFitKeyRef.current !== autoFitKey &&
+      (map as { fitBounds?: (b: unknown, opts: unknown) => void }).fitBounds
+    ) {
+      lastAutoFitKeyRef.current = autoFitKey;
+      (map as { fitBounds: (b: unknown, opts: unknown) => void }).fitBounds(bounds, {
+        top: 50,
+        bottom: 50,
+        left: 50,
+        right: 50,
+      });
+    }
+  }, [
+    mapsLoaded,
+    target,
+    targets,
+    points,
+    existingInstalledPoints,
+    showExistingInstalled,
+    activeExistingBoard,
+    focusedExistingPointId,
+    userLocation,
+    onMapClick,
+    onPointMove,
+    onTargetSelect,
+    readOnly,
+    selectedPointId,
+    selectedPointIds,
+    onPointClick,
+    onExistingPointClick,
+    showRestrictedZones,
+    showHeritageZones,
+  ]);
+
+  // Center/Pan smoothly to selected draft point when it changes
   useEffect(() => {
     if (!mapRef.current || !selectedPointId) return;
     const pt = points.find((p) => p.id === selectedPointId);
@@ -748,6 +864,58 @@ export function GoogleNavigationOfferMap({
       map.panTo({ lat: pt.latitude, lng: pt.longitude });
     }
   }, [selectedPointId, points]);
+
+  // Center/Pan smoothly to focused existing installed board when clicked in list/table
+  useEffect(() => {
+    if (!mapRef.current || !focusedExistingPointId) return;
+    const idx = existingInstalledPoints.findIndex((p) => p.id === focusedExistingPointId);
+    if (idx < 0) return;
+    const board = existingInstalledPoints[idx];
+    setActiveExistingBoard({ board, index: idx });
+    const map = mapRef.current as {
+      panTo?: (pos: { lat: number; lng: number }) => void;
+      setZoom?: (z: number) => void;
+      getZoom?: () => number;
+    };
+    if (typeof map?.panTo === 'function') {
+      map.panTo({ lat: board.latitude, lng: board.longitude });
+    }
+    if (typeof map?.setZoom === 'function' && typeof map?.getZoom === 'function') {
+      if ((map.getZoom() || 13) < 15) map.setZoom(16);
+    }
+  }, [focusedExistingPointId, existingInstalledPoints]);
+
+  function fitAllMapPins() {
+    const googleMaps = window.google?.maps;
+    if (!mapRef.current || !googleMaps) return;
+    const bounds = new googleMaps.LatLngBounds();
+    let count = 0;
+    const effectiveTargets = targets && targets.length > 0 ? targets : target ? [target] : [];
+    effectiveTargets.forEach((t) => {
+      bounds.extend({ lat: t.latitude, lng: t.longitude });
+      count++;
+    });
+    if (showExistingInstalled) {
+      existingInstalledPoints.forEach((b) => {
+        if (Number.isFinite(b.latitude) && Number.isFinite(b.longitude) && Math.abs(b.latitude) > 0.01) {
+          bounds.extend({ lat: b.latitude, lng: b.longitude });
+          count++;
+        }
+      });
+    }
+    points.forEach((p) => {
+      bounds.extend({ lat: p.latitude, lng: p.longitude });
+      count++;
+    });
+    if (count > 0 && (mapRef.current as { fitBounds?: (b: unknown, opts: unknown) => void }).fitBounds) {
+      (mapRef.current as { fitBounds: (b: unknown, opts: unknown) => void }).fitBounds(bounds, {
+        top: 50,
+        bottom: 50,
+        left: 50,
+        right: 50,
+      });
+    }
+  }
 
   // Graceful Leaflet Fallback if API key missing or load error
   if (loadError || !apiKey) {
@@ -762,13 +930,16 @@ export function GoogleNavigationOfferMap({
           target={target ? { latitude: target.latitude, longitude: target.longitude, label: target.label } : undefined}
           targets={targets}
           points={points}
+          existingInstalledPoints={showExistingInstalled ? existingInstalledPoints : []}
           readOnly={readOnly}
           mode={mode}
           onMapClick={onMapClick}
           onPointMove={(id, lat, lng) => { if (!readOnly) onPointMove(id, lat, lng); }}
           userLocation={userLocation}
           selectedPointId={selectedPointId}
+          focusedExistingPointId={focusedExistingPointId}
           onPointClick={onPointClick}
+          onExistingPointClick={onExistingPointClick}
         />
       </div>
     );
@@ -776,6 +947,31 @@ export function GoogleNavigationOfferMap({
 
   return (
     <div className="space-y-3">
+      {/* Existing Hanging Boards Bar ("Už visí v terénu") */}
+      {existingInstalledPoints.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50/90 px-3 py-2 text-xs">
+          <label className="inline-flex items-center gap-2 font-extrabold text-emerald-950 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showExistingInstalled}
+              onChange={(e) => setShowExistingInstalled(e.target.checked)}
+              className="rounded text-emerald-600 focus:ring-emerald-500"
+            />
+            <span className="inline-flex h-5 items-center rounded-full bg-emerald-600 px-2 text-[10px] font-black text-white shadow-2xs">
+              ✓ VISÍ ({existingInstalledPoints.length})
+            </span>
+            <span>Stávající tabule klienta v terénu (zelené špendlíky)</span>
+          </label>
+          <button
+            type="button"
+            onClick={fitAllMapPins}
+            className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100 transition cursor-pointer"
+          >
+            🔍 Zobrazit všechny body ({existingInstalledPoints.length + points.length})
+          </button>
+        </div>
+      )}
+
       {/* Places Autocomplete Search Box */}
       {!compact && !readOnly && <div className="relative">
         <div className="flex items-center rounded-xl border border-slate-300 bg-white shadow-xs focus-within:border-sky-500 focus-within:ring-2 focus-within:ring-sky-500/20">
@@ -817,7 +1013,7 @@ export function GoogleNavigationOfferMap({
         <span>
           {mode === 'target'
             ? '📍 Kliknutím do mapy určíte polohu cílové provozovny (červený špendlík).'
-            : '📍 Kliknutím do mapy přidáte nový navigační bod. Body lze přesouvat tažením myší.'}
+            : '📍 Kliknutím do mapy přidáte nový navigační bod. Zelené špendlíky (✓) označují tabule, které už visí.'}
         </span>
         <span className="text-[11px] font-extrabold uppercase bg-white px-2 py-0.5 rounded shadow-xs">
           Google Maps API (Routes Enabled)
@@ -886,18 +1082,105 @@ export function GoogleNavigationOfferMap({
           </button>
         </div>
       </div>
-      <div
-        ref={containerRef}
-        aria-label="Google mapa plánování navigace"
-        className={`${compact ? 'h-[330px] md:h-[390px]' : 'h-[520px]'} w-full rounded-2xl border-2 border-slate-200 bg-slate-100 shadow-inner overflow-hidden`}
-      />
+
+      <div className="relative">
+        <div
+          ref={containerRef}
+          aria-label="Google mapa plánování navigace"
+          className={`${compact ? 'h-[370px] md:h-[430px]' : 'h-[520px]'} w-full rounded-2xl border-2 border-slate-200 bg-slate-100 shadow-inner overflow-hidden`}
+        />
+
+        {/* Floating Detail Card when user clicks a green existing hanging board pin */}
+        {activeExistingBoard && (
+          <div className="absolute bottom-3 left-3 right-3 sm:right-auto sm:max-w-sm z-20 rounded-2xl border-2 border-emerald-400 bg-white/95 backdrop-blur-xs p-3.5 shadow-xl space-y-2 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">
+                  ✓ UŽ VISÍ V TERÉNU · #{activeExistingBoard.index + 1}
+                </span>
+                <p className="mt-1 font-black text-slate-900 text-sm">
+                  {activeExistingBoard.board.label}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveExistingBoard(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                aria-label="Zavřít detail tabule"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="space-y-0.5 text-[11px] text-slate-600">
+              {(activeExistingBoard.board.address || activeExistingBoard.board.city) && (
+                <p>
+                  <strong>Lokalita:</strong>{' '}
+                  {[activeExistingBoard.board.address, activeExistingBoard.board.city]
+                    .filter(Boolean)
+                    .join(', ')}
+                </p>
+              )}
+              {activeExistingBoard.board.pillarNumber && (
+                <p>
+                  <strong>Sloup VO:</strong> {activeExistingBoard.board.pillarNumber}
+                </p>
+              )}
+              {activeExistingBoard.board.orientation && (
+                <p>
+                  <strong>Směr:</strong> {activeExistingBoard.board.orientation}
+                </p>
+              )}
+              {activeExistingBoard.board.orderNumber && (
+                <p>
+                  <strong>Zakázka:</strong> {activeExistingBoard.board.orderNumber}
+                </p>
+              )}
+              <p className="font-mono text-[10px] text-slate-400">
+                GPS: {activeExistingBoard.board.latitude.toFixed(5)},{' '}
+                {activeExistingBoard.board.longitude.toFixed(5)}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+              <a
+                href={`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${activeExistingBoard.board.latitude},${activeExistingBoard.board.longitude}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-emerald-700 transition"
+              >
+                <Eye size={12} /> 360° Street View <ExternalLink size={11} />
+              </a>
+              {activeExistingBoard.board.navigationOrderId && (
+                <a
+                  href={`/navigation/orders/${activeExistingBoard.board.navigationOrderId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 transition"
+                >
+                  Detail zakázky ↗
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Carrier Types & Pin Colors Legend */}
-      {activeCategories.length > 0 && (
+      {(activeCategories.length > 0 || existingInstalledPoints.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-xs shadow-2xs">
           <span className="font-bold text-slate-500 text-[11px] uppercase tracking-wider flex items-center gap-1 shrink-0">
-            <Layers size={13} className="text-slate-400" /> Typy nosičů na mapě:
+            <Layers size={13} className="text-slate-400" /> Body na mapě:
           </span>
+          {existingInstalledPoints.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-extrabold text-emerald-900 border border-emerald-300 shadow-2xs">
+              <span className="h-2.5 w-2.5 rounded-full shrink-0 bg-emerald-600 shadow-xs" />
+              <span>✓ Už visí v terénu</span>
+              <span className="rounded-full bg-emerald-200/80 px-1.5 py-0.5 text-[10px] text-emerald-950 font-black">
+                {existingInstalledPoints.length}×
+              </span>
+            </span>
+          )}
           {activeCategories.map((cat) => (
             <span
               key={cat.id}
