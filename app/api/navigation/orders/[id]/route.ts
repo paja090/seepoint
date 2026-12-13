@@ -54,7 +54,8 @@ export async function PATCH(
       return NextResponse.json({ error: 'Navigační zakázka nebyla nalezena.' }, { status: 404 });
     }
 
-    if (user.role === 'SALES' && order.crmOrder.assignedUserId !== user.id) {
+    const isUnassignedHistorical = order.crmOrder.assignedUserId === null && order.crmOrder.offerId === null;
+    if (user.role === 'SALES' && order.crmOrder.assignedUserId !== user.id && !isUnassignedHistorical) {
       const isOfferOwner = order.crmOrder.offerId
         ? Boolean(await prisma.offer.findFirst({ where: { id: order.crmOrder.offerId, createdByUserId: user.id } }))
         : false;

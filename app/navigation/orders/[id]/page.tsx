@@ -43,7 +43,8 @@ export default async function NavigationOrderDetailPage({
         />
       </AppShell>
     );
-  } catch {
+  } catch (err) {
+    console.error('[NavigationOrderDetailPage] Error loading navigation order:', id, err);
     notFound();
   }
 }

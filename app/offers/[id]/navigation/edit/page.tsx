@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import { AppShell } from '@/components/AppShell';
 import { NavigationOfferForm } from '@/components/offers/NavigationOfferForm';
+import { getClientExistingNavigationBoards } from '@/lib/navigation/client-existing-boards';
 import { getOffer } from '@/lib/offers/service';
 import { getSpecializedOfferOptions } from '@/lib/offers/specialized';
 import type { OfferView } from '@/lib/offers/view-model';
@@ -19,7 +20,28 @@ export default async function EditNavigationOfferPage({
   const id = (await params).id;
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const initialMode = resolvedSearchParams?.mode === 'pricing' ? ('PRICED_QUOTE' as const) : undefined;
-  const [offer, { clients }] = await Promise.all([getOffer(user, id) as Promise<OfferView>, getSpecializedOfferOptions()]);
+  const [offer, { clients }] = await Promise.all([
+    getOffer(user, id) as Promise<OfferView>,
+    getSpecializedOfferOptions(),
+  ]);
   if (offer.offerType !== 'NAVIGATION') notFound();
-  return <AppShell><NavigationOfferForm clients={clients} initialOffer={offer} initialMode={initialMode} /></AppShell>;
+
+  const existingData =
+    user.organizationId && offer.clientId
+      ? await getClientExistingNavigationBoards({
+          organizationId: user.organizationId,
+          clientId: offer.clientId,
+        })
+      : null;
+
+  return (
+    <AppShell>
+      <NavigationOfferForm
+        clients={clients}
+        initialOffer={offer}
+        initialMode={initialMode}
+        initialExistingBoards={existingData?.existingBoards ?? []}
+      />
+    </AppShell>
+  );
 }

@@ -62,8 +62,8 @@ export default async function ClientProfilePage({
     ...rawClient,
     invoices: rawClient.invoices.map((invoice) => ({
       ...invoice,
-      issueDateLabel: crmDateFormatter.format(invoice.issueDate),
-      dueDateLabel: crmDateFormatter.format(invoice.dueDate),
+      issueDateLabel: crmDateFormatter.format(new Date(invoice.issueDate)),
+      dueDateLabel: crmDateFormatter.format(new Date(invoice.dueDate)),
     })),
   } as unknown as ClientProfileData;
 

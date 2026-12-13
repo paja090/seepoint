@@ -53,6 +53,8 @@ export type CrmOrderManagerRow = {
   realizationBranches: Array<{ id: string; name: string; city?: string | null }>;
   realizationsCount: number;
   workOrdersCount: number;
+  navigationOrderId?: string | null;
+  navigationPointsCount?: number;
 };
 
 type AgencyFilterMode = 'ALL' | 'MISSING_AGENCY' | 'WITH_AGENCY' | 'MULTI_BRANCH';
@@ -361,14 +363,34 @@ export function CrmOrdersAgencyManager({
                 return (
                   <tr key={order.id} className="hover:bg-slate-50/70 align-top">
                     <TableCell>
-                      <div className="font-bold text-slate-900">{order.title}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {order.navigationOrderId ? (
+                          <a
+                            href={`/navigation/orders/${order.navigationOrderId}`}
+                            className="font-bold text-slate-900 hover:text-sky-700 hover:underline"
+                          >
+                            {order.title}
+                          </a>
+                        ) : (
+                          <div className="font-bold text-slate-900">{order.title}</div>
+                        )}
+                        {order.clientOrderCode?.startsWith('HIST-NAV-') && (
+                          <span className="rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-900">
+                            🏛️ Historická (v provozu)
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs font-mono text-slate-500">
                         {order.orderNumber}
-                        {order.clientOrderCode ? ` · ${order.clientOrderCode}` : ''}
+                        {order.clientOrderCode && !order.clientOrderCode.startsWith('HIST-NAV-')
+                          ? ` · ${order.clientOrderCode}`
+                          : ''}
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
                         {PROJECT_TYPE_LABELS[order.projectType] || order.projectType}
-                        {order.realizationsCount > 0 ? ` · ${order.realizationsCount} pozic` : ''}
+                        {(order.navigationPointsCount || order.realizationsCount) > 0
+                          ? ` · ${order.navigationPointsCount || order.realizationsCount} tabulí/pozic`
+                          : ''}
                       </div>
                     </TableCell>
                     <TableCell>
@@ -513,9 +535,25 @@ export function CrmOrdersAgencyManager({
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex flex-col items-end gap-1">
+                        {order.navigationOrderId && (
+                          <>
+                            <a
+                              href={`/navigation/orders/${order.navigationOrderId}`}
+                              className="text-xs font-extrabold text-sky-700 hover:underline"
+                            >
+                              🧭 Detail zakázky →
+                            </a>
+                            <a
+                              href={`/offers/new/navigation?clientId=${encodeURIComponent(order.client.id)}&expandOrderId=${encodeURIComponent(order.navigationOrderId)}`}
+                              className="text-[11px] font-bold text-indigo-700 hover:underline"
+                            >
+                              🗺️ Mapa & rozšíření
+                            </a>
+                          </>
+                        )}
                         <a
                           href={`/clients/${order.client.id}?tab=orders`}
-                          className="text-xs font-bold text-sky-700 hover:underline"
+                          className="text-xs font-bold text-slate-700 hover:text-sky-700 hover:underline"
                         >
                           Zakázky klienta →
                         </a>

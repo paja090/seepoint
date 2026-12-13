@@ -53,6 +53,8 @@ import { NavigationPricingStep } from './NavigationPricingStep';
 import { NavigationOfferReviewStep } from './NavigationOfferReviewStep';
 import { NavigationCommandBar } from './NavigationCommandBar';
 
+import type { ExistingInstalledMapBoardItem } from '../GoogleNavigationOfferMap';
+
 export interface NavigationExpansionContext {
   navigationOrderId: string;
   orderNumber: string;
@@ -63,13 +65,7 @@ export interface NavigationExpansionContext {
   targetAddress: string | null;
   targetLatitude: number;
   targetLongitude: number;
-  existingBoards: Array<{
-    id: string;
-    label: string;
-    address: string | null;
-    pillarNumber: string | null;
-    status: string;
-  }>;
+  existingBoards: ExistingInstalledMapBoardItem[];
 }
 
 export interface NavigationOfferCockpitProps {
@@ -79,6 +75,8 @@ export interface NavigationOfferCockpitProps {
   organizationId?: string;
   initialMode?: 'LOCATION_SELECTION' | 'PRICED_QUOTE';
   expansionContext?: NavigationExpansionContext | null;
+  initialExistingBoards?: ExistingInstalledMapBoardItem[];
+  openDirectlyOnMap?: boolean;
 }
 
 export function NavigationOfferCockpit({
@@ -88,10 +86,20 @@ export function NavigationOfferCockpit({
   organizationId,
   initialMode,
   expansionContext,
+  initialExistingBoards = [],
+  openDirectlyOnMap = false,
 }: NavigationOfferCockpitProps) {
   const router = useRouter();
   const [clients, setClients] = useState<ClientOption[]>(initialClients);
   const [showExistingBoardsList, setShowExistingBoardsList] = useState(false);
+  const [liveExpansionContext, setLiveExpansionContext] = useState<NavigationExpansionContext | null>(
+    expansionContext ?? null
+  );
+  const [liveExistingBoards, setLiveExistingBoards] = useState<ExistingInstalledMapBoardItem[]>(() =>
+    initialExistingBoards.length > 0
+      ? initialExistingBoards
+      : expansionContext?.existingBoards ?? []
+  );
 
   // 1. Core Offer Basics
   const [clientId, setClientId] = useState(
@@ -144,6 +152,8 @@ export function NavigationOfferCockpit({
   const initialStep: NavigationWorkflowStep =
     initialMode === 'PRICED_QUOTE'
       ? 'PRICING_OR_REVIEW'
+      : openDirectlyOnMap && !initialOffer
+      ? 'MAP_POINTS'
       : initialOffer?.navigation?.targets && initialOffer.navigation.targets.length > 0
       ? 'TARGETS'
       : 'BASICS';
@@ -317,6 +327,62 @@ export function NavigationOfferCockpit({
     });
     setCatalogDefaults(resolved);
   }, [catalogRules, selectedClient?.pricingSegment, city, initialOffer?.navigation?.city]);
+
+  // Dynamically load existing hanging navigation boards whenever clientId changes
+  const initialLoadedClientRef = useRef<string>(
+    (initialExistingBoards.length > 0 || expansionContext) ? (expansionContext?.clientId ?? initialOffer?.clientId ?? initialClientId ?? '') : ''
+  );
+  useEffect(() => {
+    if (!clientId) {
+      setLiveExistingBoards([]);
+      setLiveExpansionContext(null);
+      return;
+    }
+    if (initialLoadedClientRef.current === clientId) {
+      return;
+    }
+    let cancelled = false;
+    async function loadClientExistingBoards() {
+      try {
+        const res = await fetch(`/api/navigation/client-boards?clientId=${encodeURIComponent(clientId)}`);
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          existingBoards?: ExistingInstalledMapBoardItem[];
+          expansionContext?: NavigationExpansionContext | null;
+        };
+        if (cancelled) return;
+        initialLoadedClientRef.current = clientId;
+        const boards = Array.isArray(data.existingBoards) ? data.existingBoards : [];
+        setLiveExistingBoards(boards);
+        setLiveExpansionContext(data.expansionContext ?? null);
+
+        if (data.expansionContext && !initialOffer) {
+          const ctx = data.expansionContext;
+          setCity((prev) => (prev && prev !== 'Ostrava' ? prev : ctx.city || prev));
+          setTargets((prev) => {
+            if (prev.length === 1 && prev[0].name === 'Prodejna 1' && !prev[0].address) {
+              return [
+                {
+                  ...prev[0],
+                  name: ctx.targetName || ctx.clientName,
+                  address: ctx.targetAddress || ctx.city,
+                  latitude: ctx.targetLatitude || 49.8346,
+                  longitude: ctx.targetLongitude || 18.282,
+                },
+              ];
+            }
+            return prev;
+          });
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+    void loadClientExistingBoards();
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, initialOffer]);
 
   // Apply catalog rates to all points
   function applyCatalogRatesToAllPoints() {
@@ -958,50 +1024,67 @@ export function NavigationOfferCockpit({
       </div>
 
       {/* EXPANSION MODE BANNER: EXISTING ACTIVE BOARDS OF THE CLIENT */}
-      {expansionContext && (
-        <div className="rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 via-white to-indigo-50/70 p-4 shadow-2xs space-y-2.5">
+      {liveExistingBoards.length > 0 && (
+        <div className="rounded-2xl border border-emerald-300 bg-gradient-to-r from-emerald-50 via-white to-sky-50/70 p-4 shadow-2xs space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-full bg-sky-600 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">
-                  🧭 Rozšíření stávající navigace klienta
+                <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">
+                  ✓ Klient už má v terénu {liveExistingBoards.length} visících tabulí
                 </span>
-                <span className="text-xs font-black text-slate-900">
-                  {expansionContext.clientName} ({expansionContext.orderNumber})
-                </span>
+                {liveExpansionContext && (
+                  <span className="text-xs font-black text-slate-900">
+                    {liveExpansionContext.clientName}
+                    {liveExpansionContext.orderNumber ? ` (${liveExpansionContext.orderNumber})` : ''}
+                  </span>
+                )}
               </div>
-              <p className="mt-1 text-xs text-slate-600">
-                Klient má již v provozu <strong>{expansionContext.existingBoards.length} navigačních tabulí</strong>. Cíl navigace a město ({expansionContext.city}) jsou předvyplněny – v kroku <strong>Mapa &amp; body</strong> vyberte pouze <strong>nové rozšiřující tabule</strong>.
+              <p className="mt-1 text-xs text-slate-700">
+                Všech <strong>{liveExistingBoards.length} stávajících tabulí, které už visí</strong>, je v kroku <strong>Mapa &amp; body</strong> vykresleno přímo na mapě <strong>zelenými špendlíky (✓1–✓{liveExistingBoards.length})</strong>. Kliknutím do mapy přidáte nové rozšiřující tabule.
               </p>
             </div>
 
-            {expansionContext.existingBoards.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {currentStep !== 'MAP_POINTS' && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentStep('MAP_POINTS')}
+                  className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700 transition cursor-pointer shadow-2xs"
+                >
+                  🗺️ Zobrazit na mapě ({liveExistingBoards.length} visících) →
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowExistingBoardsList((v) => !v)}
-                className="rounded-xl border border-sky-200 bg-white px-3 py-1.5 text-xs font-extrabold text-sky-900 hover:bg-sky-50 transition cursor-pointer"
+                className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-extrabold text-emerald-900 hover:bg-emerald-50 transition cursor-pointer"
               >
                 {showExistingBoardsList
-                  ? 'Skrýt stávající tabule ↑'
-                  : `Zobrazit stávajících ${expansionContext.existingBoards.length} tabulí ↓`}
+                  ? 'Skrýt seznam ↑'
+                  : `Seznam visících (${liveExistingBoards.length}) ↓`}
               </button>
-            )}
+            </div>
           </div>
 
-          {showExistingBoardsList && expansionContext.existingBoards.length > 0 && (
-            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 border-t border-sky-100 pt-2.5">
-              {expansionContext.existingBoards.map((b, i) => (
+          {showExistingBoardsList && (
+            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 border-t border-emerald-200/70 pt-2.5">
+              {liveExistingBoards.map((b, i) => (
                 <div
                   key={b.id}
-                  className="rounded-xl border border-slate-200/80 bg-white px-2.5 py-1.5 text-[11px] text-slate-700"
+                  className="rounded-xl border border-emerald-200/80 bg-white px-2.5 py-1.5 text-[11px] text-slate-700"
                 >
                   <span className="font-black text-slate-900">
-                    {i + 1}. {b.label}
+                    <span className="text-emerald-700 mr-1">✓{i + 1}.</span>
+                    {b.label}
                   </span>
                   {b.pillarNumber ? (
-                    <span className="ml-1 text-[10px] font-mono text-sky-700">(sloup {b.pillarNumber})</span>
+                    <span className="ml-1 text-[10px] font-mono text-emerald-800">(sloup {b.pillarNumber})</span>
                   ) : null}
-                  {b.address ? <div className="text-[10px] text-slate-500">{b.address}</div> : null}
+                  {(b.address || b.city) ? (
+                    <div className="text-[10px] text-slate-500">
+                      {[b.address, b.city].filter(Boolean).join(', ')}
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -1094,6 +1177,7 @@ export function NavigationOfferCockpit({
         <NavigationMapStep
           points={points}
           targets={targets}
+          existingInstalledPoints={liveExistingBoards}
           onPointsChange={(nextPoints) => {
             setPoints(nextPoints);
             setHasUnsavedChanges(true);

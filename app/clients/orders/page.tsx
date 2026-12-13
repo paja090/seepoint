@@ -40,6 +40,12 @@ export default async function CrmOrdersPage() {
             branch: { select: { id: true, name: true, city: true } },
           },
         },
+        navigationOrder: {
+          select: {
+            id: true,
+            _count: { select: { points: true } },
+          },
+        },
         _count: { select: { workOrders: true, clientInvoices: true, realizations: true } },
       },
     }),
@@ -89,6 +95,8 @@ export default async function CrmOrdersPage() {
     ),
     realizationsCount: o._count.realizations,
     workOrdersCount: o._count.workOrders,
+    navigationOrderId: o.navigationOrder?.id ?? null,
+    navigationPointsCount: o.navigationOrder?._count.points ?? 0,
   }));
 
   return (

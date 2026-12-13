@@ -300,20 +300,40 @@ export function ClientOverviewTab({ client }: { client: ClientProfileData }) {
             <div className="space-y-2">
               {activeOrders.slice(0, 4).map((order: CrmOrderRecordItem) => {
                 const statusObj = ORDER_STATUS_LABELS[order.status as keyof typeof ORDER_STATUS_LABELS] || ORDER_STATUS_LABELS.DRAFT;
+                const navOrderId = order.navigationOrder?.id || null;
+                const orderHref = navOrderId
+                  ? `/navigation/orders/${navOrderId}`
+                  : `/clients/${client.id}?tab=orders`;
                 return (
                   <div
                     key={order.id}
-                    className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 flex items-center justify-between transition"
+                    className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 transition"
                   >
                     <div>
-                      <a href={`/navigation/orders/${order.id}`} className="font-bold text-sm text-slate-900 hover:underline">
+                      <a href={orderHref} className="font-bold text-sm text-slate-900 hover:text-sky-700 hover:underline">
                         {order.title || order.orderNumber}
                       </a>
-                      <div className="text-xs text-slate-500 mt-0.5">Číslo: {order.orderNumber}</div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        Číslo: {order.orderNumber}
+                        {order.navigationOrder?.points?.length
+                          ? ` · 🧭 ${order.navigationOrder.points.length} visících tabulí`
+                          : ''}
+                      </div>
                     </div>
-                    <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${statusObj.badge}`}>
-                      {statusObj.label}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {navOrderId && (
+                        <a
+                          href={`/offers/new/navigation?clientId=${encodeURIComponent(client.id)}&expandOrderId=${encodeURIComponent(navOrderId)}`}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition"
+                          title="Zobrazit visící tabule na mapě a navrhnout rozšíření"
+                        >
+                          🗺️ Mapa & rozšíření
+                        </a>
+                      )}
+                      <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${statusObj.badge}`}>
+                        {statusObj.label}
+                      </span>
+                    </div>
                   </div>
                 );
               })}

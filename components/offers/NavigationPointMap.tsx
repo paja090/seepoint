@@ -17,27 +17,48 @@ export type NavigationMapPoint = {
   color?: string;
 };
 
+export type ExistingInstalledMapBoardItem = {
+  id: string;
+  label: string;
+  latitude: number;
+  longitude: number;
+  address?: string | null;
+  city?: string | null;
+  pillarNumber?: string | null;
+  carrierCode?: string | null;
+  orientation?: string | null;
+  status?: string;
+  orderNumber?: string | null;
+  navigationOrderId?: string | null;
+};
+
 export function NavigationPointMap({
   target,
   targets,
   points,
+  existingInstalledPoints = [],
   mode,
   onMapClick,
   onPointMove,
   selectedPointId,
+  focusedExistingPointId,
   onPointClick,
+  onExistingPointClick,
   readOnly = false,
 }: {
   target?: { latitude: number; longitude: number; label: string; color?: string };
   targets?: Array<{ latitude: number; longitude: number; label: string; color?: string }>;
   points: NavigationMapPoint[];
+  existingInstalledPoints?: ExistingInstalledMapBoardItem[];
   mode: 'target' | 'point';
   readOnly?: boolean;
   onMapClick: (latitude: number, longitude: number) => void;
   onPointMove: (id: string, latitude: number, longitude: number) => void;
   userLocation?: { latitude: number; longitude: number };
   selectedPointId?: string | null;
+  focusedExistingPointId?: string | null;
   onPointClick?: (id: string) => void;
+  onExistingPointClick?: (board: ExistingInstalledMapBoardItem) => void;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
@@ -196,6 +217,62 @@ export function NavigationPointMap({
         bounds.extend([tItem.latitude, tItem.longitude]);
       });
 
+      // 1b. Existing Installed ("Už visí") Navigation Boards (Emerald Green Pins)
+      existingInstalledPoints.forEach((existingPt, exIdx) => {
+        if (
+          typeof existingPt.latitude !== 'number' ||
+          typeof existingPt.longitude !== 'number' ||
+          !Number.isFinite(existingPt.latitude) ||
+          !Number.isFinite(existingPt.longitude) ||
+          Math.abs(existingPt.latitude) < 0.01
+        ) {
+          return;
+        }
+        const isFocused = focusedExistingPointId === existingPt.id;
+        const existingHtml = `
+          <div style="position: relative; display: flex; flex-direction: column; align-items: center; cursor: pointer;">
+            <div style="
+              position: absolute;
+              top: -28px;
+              background: ${isFocused ? '#064e3b' : '#059669'};
+              color: #ffffff;
+              padding: 2px 8px;
+              border-radius: 9px;
+              font-family: system-ui, -apple-system, sans-serif;
+              font-size: 10px;
+              font-weight: 800;
+              white-space: nowrap;
+              border: 2px solid ${isFocused ? '#fde047' : '#ffffff'};
+              box-shadow: 0 4px 10px rgba(5, 150, 105, 0.45);
+            ">
+              ✓ VISÍ #${exIdx + 1}: ${existingPt.label}
+            </div>
+            <svg width="${isFocused ? 38 : 32}" height="${isFocused ? 50 : 42}" viewBox="0 0 36 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M18 0C8.059 0 0 8.059 0 18C0 29.25 15.3 45.225 17.235 47.19C17.658 47.613 18.342 47.613 18.765 47.19C20.7 45.225 36 29.25 36 18C36 8.059 27.941 0 18 0Z" fill="#059669"/>
+              <circle cx="18" cy="18" r="11" fill="#FFFFFF" stroke="${isFocused ? '#fde047' : '#10b981'}" stroke-width="2.5"/>
+              <text x="18" y="22" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="11" fill="#065f46">✓${exIdx + 1}</text>
+            </svg>
+          </div>
+        `;
+        const existingIcon = L.divIcon({
+          html: existingHtml,
+          className: 'custom-existing-nav-pin',
+          iconSize: [140, 72],
+          iconAnchor: [70, isFocused ? 50 : 42],
+        });
+        const exMarker = L.marker([existingPt.latitude, existingPt.longitude], {
+          icon: existingIcon,
+          draggable: false,
+          title: `Už visí #${exIdx + 1}: ${existingPt.label}`,
+          zIndexOffset: isFocused ? 1400 : 350 - exIdx,
+        });
+        exMarker.on('click', () => {
+          onExistingPointClick?.(existingPt);
+        });
+        exMarker.addTo(layer);
+        bounds.extend([existingPt.latitude, existingPt.longitude]);
+      });
+
       // 2. Navigation Points markers (Sleek Blue / Vibrant Gold Selected Pin with Number & Arrow)
       points.forEach((point, index) => {
         const pointNumber = index + 1;
@@ -300,15 +377,21 @@ export function NavigationPointMap({
         map.fitBounds(bounds.pad(0.35), { maxZoom: 16, animate: false });
       }
     });
-  }, [points, target, targets, selectedPointId, readOnly, mapReady]);
+  }, [points, existingInstalledPoints, target, targets, selectedPointId, focusedExistingPointId, onExistingPointClick, readOnly, mapReady]);
 
-  // Pan to selected point when it changes
+  // Pan to selected point or focused existing point when it changes
   useEffect(() => {
-    if (!mapRef.current || !selectedPointId) return;
-    const pt = points.find((p) => p.id === selectedPointId);
-    if (!pt) return;
-    mapRef.current.panTo([pt.latitude, pt.longitude], { animate: true });
-  }, [selectedPointId, points]);
+    if (!mapRef.current) return;
+    if (selectedPointId) {
+      const pt = points.find((p) => p.id === selectedPointId);
+      if (pt) mapRef.current.panTo([pt.latitude, pt.longitude], { animate: true });
+      return;
+    }
+    if (focusedExistingPointId) {
+      const ex = existingInstalledPoints.find((p) => p.id === focusedExistingPointId);
+      if (ex) mapRef.current.panTo([ex.latitude, ex.longitude], { animate: true });
+    }
+  }, [selectedPointId, focusedExistingPointId, points, existingInstalledPoints]);
 
   return (
     <div>

@@ -230,6 +230,9 @@ export type OccupiedSurfaceItem = {
   city?: string | null;
   address?: string | null;
   pillarNumber?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  arrowDirection?: string | null;
   dateFrom?: Date | string | null;
   dateTo?: Date | string | null;
   status: 'ACTIVE' | 'PLANNED' | 'EXPIRED';

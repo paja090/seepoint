@@ -113,6 +113,8 @@ export type NavigationPointItem = {
   surfaceId?: string | null;
   installedPhotoId?: string | null;
   carrierCode?: string | null;
+  pillarNumber?: string | null;
+  city?: string | null;
   surfaceName?: string | null;
   installedPhotoUrl?: string | null;
 };
