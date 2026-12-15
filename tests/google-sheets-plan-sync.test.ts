@@ -932,3 +932,296 @@ test('Google Sheets Writeback: extracts spreadsheetId/gid, locates shifted rows,
   assert.equal(poradaRow, 4);
 });
 
+test('Google Sheets Sync: XLSX mode keeps 11-day overdue non-green/red tasks open (not force-closed at 7 days) and marks empty-worker green rows DONE', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Plán práce 2026'); // diacritic "Plán"
+
+  ws.addRow([
+    'FTD odeslána',
+    'FAKT',
+    'Datum',
+    'Den',
+    'Zadal',
+    'Pracovník dílna',
+    'Předáno klukům',
+    'Klient',
+    'Zadání',
+    'Kontakt',
+    'Datum zahájení',
+    'Datum ukončení',
+    'Typ nosiče',
+    'KS',
+    'Práce',
+    'Odkaz',
+    'Odkaz na FTD',
+  ]);
+
+  // Row 2: 4.12.2026 (11 days before 15.12.2026), colored RED (#FF0000) -> MUST stay PLANNED, not DONE!
+  const rRed = ws.addRow([
+    '',
+    '',
+    new Date(Date.UTC(2026, 11, 4, 0, 0, 0)),
+    'pátek',
+    'M',
+    'Silva, Marek',
+    'FALSE',
+    'Auta kontrola',
+    'společná kontrola výbavy aut všichni !!!',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+  ]);
+  rRed.getCell(6).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFF0000' } };
+  rRed.getCell(8).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFF0000' } };
+
+  // Row 3: 14.12.2026 with EMPTY worker text but bright GREEN (#00FF00) worker cell -> DONE!
+  const rGreenEmptyWorker = ws.addRow([
+    'BEZ',
+    'BEZ',
+    new Date(Date.UTC(2026, 11, 14, 0, 0, 0)),
+    'pondělí',
+    'V',
+    '',
+    'FALSE',
+    'KFC',
+    'instalovat 2 ks cedulí',
+    '',
+    '',
+    '',
+    'Nav',
+    2,
+    'instalace',
+    '',
+    '',
+  ]);
+  rGreenEmptyWorker.getCell(6).fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FF00FF00' },
+  };
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const tasks = await parseGooglePlanXlsx(
+    buffer,
+    2026,
+    new Date(Date.UTC(2026, 11, 15, 0, 0, 0))
+  );
+
+  assert.equal(tasks.length, 2);
+  assert.equal(tasks[0].clientName, 'Auta kontrola');
+  assert.equal(tasks[0].isCompletedByColor, false);
+  assert.equal(tasks[0].status, 'PLANNED');
+
+  assert.equal(tasks[1].clientName, 'KFC');
+  assert.equal(tasks[1].isCompletedByColor, true);
+  assert.equal(tasks[1].status, 'DONE');
+});
+
+test('Google Sheets Sync: matches rescheduled+shifted sheet rows in place and cleans superseded pre-invoiced ghost duplicates', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Plan práce 2026');
+  ws.addRow([
+    'FTD odeslána',
+    'FAKT',
+    'Datum',
+    'Den',
+    'Zadal',
+    'Pracovník dílna',
+    'Předáno klukům',
+    'Klient',
+    'Zadání',
+    'Kontakt',
+    'Datum zahájení',
+    'Datum ukončení',
+    'Typ nosiče',
+    'KS',
+    'Práce',
+    'Odkaz',
+    'Odkaz na FTD',
+  ]);
+
+  // Row 2: MAPPA rescheduled from 7.12. (row 913) to 9.12. (row 2), "RÁNO-DOPOLEDNE" added, colored GREEN
+  const rMappa = ws.addRow([
+    'BEZ',
+    'ANO',
+    new Date(Date.UTC(2026, 11, 9, 0, 0, 0)),
+    'středa',
+    'Z',
+    'Mirek',
+    'TRUE',
+    'MAPPA',
+    'GV - RÁNO-DOPOLEDNE deinstalace Dubina, vnitroblok Norberta Frýda. Bannery sundat, očistit.',
+    '',
+    '',
+    '',
+    'CG',
+    4,
+    'deinstalace',
+    'Podklady',
+    'FTD složka',
+  ]);
+  rMappa.getCell(6).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FF00' } };
+  rMappa.getCell(16).value = {
+    text: 'Podklady',
+    hyperlink: 'https://drive.google.com/drive/folders/1qZos37AdOlhrZjsVLwCdM3L',
+  };
+
+  // Row 3: ZOO Ostrava rescheduled from 8.12. (row 911) to 9.12. (row 3), colored GREEN
+  const rZoo = ws.addRow([
+    'BEZ',
+    'ANO',
+    new Date(Date.UTC(2026, 11, 9, 0, 0, 0)),
+    'středa',
+    'Z',
+    'Mirek',
+    'TRUE',
+    'ZOO Ostrava',
+    'GV - deinstalace před OC Futurum. Bannery sundat, OČISTIT, uložit do Vrátnice',
+    '',
+    '',
+    '',
+    'CG',
+    6,
+    'deinstalace',
+    '',
+    '',
+  ]);
+  rZoo.getCell(6).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FF00' } };
+
+  const xlsxBuffer = await wb.xlsx.writeBuffer();
+
+  const existingOrders: any[] = [
+    // Case 1: Only the old 7.12. MAPPA exists -> must match in place & update to 9.12. DONE!
+    {
+      id: 'wo-mappa-rescheduled',
+      title: 'MAPPA – GV - deinstalace Dubina, vnitroblok Norberta Frýda. Bannery sundat, očistit.',
+      description: 'GV - deinstalace Dubina, vnitroblok Norberta Frýda. Bannery sundat, očistit.',
+      clientName: 'MAPPA',
+      scheduledAt: new Date(Date.UTC(2026, 11, 7, 7, 0, 0)),
+      status: 'HANDED_OVER',
+      priority: 'NORMAL',
+      ftdSent: false,
+      invoiced: true,
+      ftdUrl: null,
+      referenceUrl: 'https://drive.google.com/drive/folders/1qZos37AdOlhrZjsVLwCdM3L',
+      crmOrderId: null,
+      navigationOrderId: null,
+      planningConstraints: {
+        source: 'GOOGLE_SHEETS_PLAN',
+        sheetKey: 'gsheet_2026-12-07_mappa_gvdeinstalacedubina',
+        sheetRow: 913,
+        completedBySheetColor: false,
+      },
+      assignments: [{ workerName: 'Pavel', acknowledgedAt: null }],
+      _count: { workEntries: 0, warehouseMovements: 0 },
+    },
+    // Case 2: Both 9.12. DONE ZOO Ostrava AND old superseded 8.12. pre-invoiced ghost exist -> 8.12. ghost MUST be cleaned!
+    {
+      id: 'wo-zoo-done-current',
+      title: 'ZOO Ostrava – GV - deinstalace před OC Futurum. Bannery sundat, OČISTIT, uložit do Vrátnice',
+      description: 'GV - deinstalace před OC Futurum. Bannery sundat, OČISTIT, uložit do Vrátnice',
+      clientName: 'ZOO Ostrava',
+      scheduledAt: new Date(Date.UTC(2026, 11, 9, 7, 0, 0)),
+      status: 'DONE',
+      priority: 'NORMAL',
+      ftdSent: false,
+      invoiced: true,
+      ftdUrl: null,
+      referenceUrl: null,
+      crmOrderId: null,
+      navigationOrderId: null,
+      planningConstraints: {
+        source: 'GOOGLE_SHEETS_PLAN',
+        sheetKey: 'gsheet_2026-12-09_zoo_ostrava_gvdeinstalacepedocfuturumbanne',
+        sheetRow: 3,
+        completedBySheetColor: true,
+        invoiceExempt: false,
+        ftdSkipped: true,
+      },
+      assignments: [{ workerName: 'Mirek', acknowledgedAt: null }],
+      _count: { workEntries: 0, warehouseMovements: 0 },
+    },
+    {
+      id: 'wo-zoo-old-preinvoiced-ghost',
+      title: 'ZOO Ostrava – GV - deinstalace před OC Futurum. Bannery sundat, OČISTIT, uložit do Vrátnice',
+      description: 'GV - deinstalace před OC Futurum. Bannery sundat, OČISTIT, uložit do Vrátnice',
+      clientName: 'ZOO Ostrava',
+      scheduledAt: new Date(Date.UTC(2026, 11, 8, 7, 0, 0)),
+      status: 'HANDED_OVER',
+      priority: 'NORMAL',
+      ftdSent: false,
+      invoiced: true,
+      ftdUrl: null,
+      referenceUrl: null,
+      crmOrderId: null,
+      navigationOrderId: null,
+      planningConstraints: {
+        source: 'GOOGLE_SHEETS_PLAN',
+        sheetKey: 'gsheet_2026-12-08_zoo_ostrava_gvdeinstalacepredocfuturumbann',
+        sheetRow: 911,
+        completedBySheetColor: false,
+      },
+      assignments: [{ workerName: 'Pavel', acknowledgedAt: null }],
+      _count: { workEntries: 0, warehouseMovements: 0 },
+    },
+  ];
+
+  const deletedIds: string[] = [];
+  const mockTx = {
+    workOrder: {
+      findMany: async () => existingOrders,
+      findUnique: async ({ where }: any) => {
+        const found = existingOrders.find((o) => o.id === where.id);
+        return found ? { ...found, assignments: [], items: [] } : null;
+      },
+      create: async () => {
+        throw new Error('Should not create duplicate order');
+      },
+      update: async ({ where, data }: any) => {
+        const idx = existingOrders.findIndex((o) => o.id === where.id);
+        if (idx !== -1) existingOrders[idx] = { ...existingOrders[idx], ...data };
+        return existingOrders[idx];
+      },
+      delete: async ({ where }: any) => {
+        deletedIds.push(where.id);
+        return { id: where.id };
+      },
+    },
+    workAssignment: { findMany: async () => [], deleteMany: async () => {}, createMany: async () => {} },
+    workTask: { findMany: async () => [], create: async () => ({}), update: async () => ({}), delete: async () => {}, deleteMany: async () => {} },
+    workOrderItem: { deleteMany: async () => {} },
+    workOrderRate: { deleteMany: async () => {} },
+    employee: { findMany: async () => [], findFirst: async () => null },
+  };
+
+  const res = await syncGooglePlanToWorkOrders(
+    {
+      organizationId: 'org_seepoint_default',
+      csvUrl: 'https://docs.google.com/spreadsheets/d/test/export?format=csv&gid=0',
+      defaultYear: 2026,
+      referenceDate: new Date(Date.UTC(2026, 11, 15, 0, 0, 0)),
+      reconcileRemovedRows: true,
+    },
+    {
+      tx: mockTx as any,
+      fetchXlsxFn: async () => xlsxBuffer as ArrayBuffer,
+    }
+  );
+
+  assert.equal(res.createdCount, 0);
+  assert.equal(res.updatedCount, 1); // MAPPA updated in place to DONE + 9.12.
+  assert.equal(existingOrders[0].status, 'DONE');
+  assert.equal(existingOrders[0].scheduledAt.toISOString().slice(0, 10), '2026-12-09');
+  assert.equal(existingOrders[0].planningConstraints.completedBySheetColor, true);
+
+  // Superseded pre-invoiced ZOO Ostrava ghost removed cleanly
+  assert.deepEqual(deletedIds, ['wo-zoo-old-preinvoiced-ghost']);
+  assert.equal(res.cleanedCount, 1);
+});
+
+

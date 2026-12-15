@@ -383,7 +383,87 @@ type RawPlanRow = {
   cells: string[];
   hyperlinks?: Array<string | null>;
   isWorkerCellGreen?: (workerColIdx: number) => boolean;
+  isCellGreen?: (colZeroBasedIdx: number) => boolean;
 };
+
+const SCHEDULING_NOISE_TOKENS = new Set([
+  'rano',
+  'dopoledne',
+  'odpoledne',
+  'vecer',
+  'brzo',
+  'pozor',
+  'nutne',
+  'urgent',
+]);
+
+function extractSignificantTaskTokens(text?: string | null): string[] {
+  if (!text) return [];
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((tok) => tok.length >= 3 && !SCHEDULING_NOISE_TOKENS.has(tok));
+}
+
+/**
+ * Determines whether an existing GOOGLE_SHEETS_PLAN WorkOrder and a parsed sheet row
+ * represent the same task after the row was rescheduled (date edited) and/or shifted
+ * to a different row number in Google Sheets (optionally with minor notes like "RÁNO-DOPOLEDNE").
+ */
+export function areSameRescheduledSheetTask(
+  existing: {
+    clientName: string;
+    title: string;
+    description?: string | null;
+    scheduledAt: Date;
+    referenceUrl?: string | null;
+    ftdUrl?: string | null;
+  },
+  task: {
+    clientName: string;
+    title: string;
+    description?: string | null;
+    scheduledAt: Date;
+    referenceUrl?: string | null;
+    ftdUrl?: string | null;
+  }
+): boolean {
+  const clientA = existing.clientName.trim().toLowerCase();
+  const clientB = task.clientName.trim().toLowerCase();
+  if (!clientA || clientA !== clientB) return false;
+
+  const dayDiffMs = Math.abs(task.scheduledAt.getTime() - existing.scheduledAt.getTime());
+  if (dayDiffMs > 21 * 24 * 60 * 60 * 1000) return false;
+
+  const titleA = existing.title.trim().toLowerCase();
+  const titleB = task.title.trim().toLowerCase();
+  if (titleA && titleA === titleB) return true;
+
+  const refA = existing.referenceUrl?.trim() || '';
+  const refB = task.referenceUrl?.trim() || '';
+  if (refA && refB && /^https?:\/\//i.test(refA) && refA === refB) {
+    return true;
+  }
+
+  const ftdA = existing.ftdUrl?.trim() || '';
+  const ftdB = task.ftdUrl?.trim() || '';
+  if (ftdA && ftdB && /^https?:\/\//i.test(ftdA) && ftdA === ftdB) {
+    return true;
+  }
+
+  const tokensA = new Set(extractSignificantTaskTokens(existing.description || existing.title));
+  const tokensB = new Set(extractSignificantTaskTokens(task.description || task.title));
+  if (tokensA.size < 4 || tokensB.size < 4) return false;
+
+  let overlap = 0;
+  for (const tok of tokensA) {
+    if (tokensB.has(tok)) overlap++;
+  }
+  const minSize = Math.min(tokensA.size, tokensB.size);
+  return overlap / minSize >= 0.78;
+}
 
 function parseGooglePlanRows(
   rawRows: RawPlanRow[],
@@ -481,10 +561,17 @@ function parseGooglePlanRows(
     const isInvoiced = faktRaw === 'ANO';
     const isInvoiceExempt = faktRaw === 'BEZ';
 
-    const isCompletedByColor =
-      colIdx.pracovnik !== -1 && rawRow.isWorkerCellGreen
-        ? rawRow.isWorkerCellGreen(colIdx.pracovnik)
-        : false;
+    const checkCellGreen = rawRow.isCellGreen || rawRow.isWorkerCellGreen;
+    const hasColorMetadata = typeof checkCellGreen === 'function';
+    const isWorkerGreen =
+      colIdx.pracovnik !== -1 && checkCellGreen ? checkCellGreen(colIdx.pracovnik) : false;
+    const isClientAndZadaniGreen =
+      Boolean(rawRow.isCellGreen) &&
+      colIdx.klient !== -1 &&
+      colIdx.zadani !== -1 &&
+      rawRow.isCellGreen!(colIdx.klient) &&
+      rawRow.isCellGreen!(colIdx.zadani);
+    const isCompletedByColor = isWorkerGreen || isClientAndZadaniGreen;
 
     const rawPrace = (colIdx.prace !== -1 ? row[colIdx.prace] : '') || '';
     const rawCarrier = (colIdx.typNosice !== -1 ? row[colIdx.typNosice] : '') || '';
@@ -507,7 +594,11 @@ function parseGooglePlanRows(
     const workers = parseWorkersList(rawWorker);
     const requestedBy = parseZadavatel(rawZadal);
 
-    const archiveCutoff = new Date(todayStart.getTime() - 7 * 24 * 60 * 60 * 1000);
+    // When XLSX cell colors are available, green fill (or FTD=ANO) is the source of truth
+    // for completion across the active 60-day window so overdue uncolored/red tasks are NOT
+    // prematurely auto-closed after 7 days. CSV-only fallback retains 7 days.
+    const archiveDays = hasColorMetadata ? 60 : 7;
+    const archiveCutoff = new Date(todayStart.getTime() - archiveDays * 24 * 60 * 60 * 1000);
     let status: WorkOrderStatus;
     if (isFtdSent || isCompletedByColor) {
       status = 'DONE';
@@ -601,8 +692,14 @@ export async function parseGooglePlanXlsx(
 
   await wb.xlsx.load(nodeBuf as unknown as ArrayBuffer);
 
+  const normalizeSheetName = (name: string) =>
+    name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
   const ws =
-    wb.worksheets.find((sheet) => sheet.name.toLowerCase().includes('plan')) ||
+    wb.worksheets.find((sheet) => normalizeSheetName(sheet.name).includes('plan')) ||
     wb.worksheets[0];
   if (!ws) return [];
 
@@ -618,12 +715,15 @@ export async function parseGooglePlanXlsx(
       hyperlinks.push(extractExcelCellHyperlink(val));
     }
 
+    const checkGreen = (colZeroBasedIdx: number) =>
+      isGreenExcelFill(row.getCell(colZeroBasedIdx + 1).fill);
+
     rawRows.push({
       rowNumber,
       cells,
       hyperlinks,
-      isWorkerCellGreen: (workerColIdx: number) =>
-        isGreenExcelFill(row.getCell(workerColIdx + 1).fill),
+      isWorkerCellGreen: checkGreen,
+      isCellGreen: checkGreen,
     });
   });
 
@@ -851,6 +951,25 @@ export async function syncGooglePlanToWorkOrders(
   const matchedOrderIds = new Set<string>();
   const syncedOrders: SyncGooglePlanResult['orders'] = [];
 
+  // Pre-reserve orders that have an exact lookup match to some current row in the sheet
+  // so fuzzy rescheduled matching only claims genuinely orphaned/moved sheet orders.
+  const reservedExactOrderIds = new Set<string>();
+  for (const task of tasks) {
+    const taskDateIso = task.scheduledAt.toISOString().slice(0, 10);
+    const taskClientNorm = task.clientName.trim().toLowerCase();
+    const taskTitleNorm = task.title.trim().toLowerCase();
+    const signature = `${taskDateIso}::${taskClientNorm}::${taskTitleNorm}`;
+    const exactMatch =
+      pickUnmatched(existingBySheetKeyRow.get(`${task.sheetKey}_r${task.sheetRowIndex}`), reservedExactOrderIds) ||
+      pickUnmatched(existingBySheetKey.get(task.sheetKey), reservedExactOrderIds) ||
+      pickUnmatched(existingBySignature.get(signature), reservedExactOrderIds) ||
+      pickUnmatched(existingByRowClientTitle.get(`${task.sheetRowIndex}::${taskClientNorm}::${taskTitleNorm}`), reservedExactOrderIds) ||
+      pickUnmatched(existingByRowDateClient.get(`${taskDateIso}::${task.sheetRowIndex}::${taskClientNorm}`), reservedExactOrderIds);
+    if (exactMatch) {
+      reservedExactOrderIds.add(exactMatch.id);
+    }
+  }
+
   for (const task of tasks) {
     const taskDateIso = task.scheduledAt.toISOString().slice(0, 10);
     const taskClientNorm = task.clientName.trim().toLowerCase();
@@ -861,7 +980,14 @@ export async function syncGooglePlanToWorkOrders(
       pickUnmatched(existingBySheetKey.get(task.sheetKey), matchedOrderIds) ||
       pickUnmatched(existingBySignature.get(signature), matchedOrderIds) ||
       pickUnmatched(existingByRowClientTitle.get(`${task.sheetRowIndex}::${taskClientNorm}::${taskTitleNorm}`), matchedOrderIds) ||
-      pickUnmatched(existingByRowDateClient.get(`${taskDateIso}::${task.sheetRowIndex}::${taskClientNorm}`), matchedOrderIds);
+      pickUnmatched(existingByRowDateClient.get(`${taskDateIso}::${task.sheetRowIndex}::${taskClientNorm}`), matchedOrderIds) ||
+      existingOrders.find((eo) => {
+        if (matchedOrderIds.has(eo.id) || reservedExactOrderIds.has(eo.id)) return false;
+        if (eo.status === 'CANCELLED') return false;
+        const pc = eo.planningConstraints as Record<string, unknown> | null;
+        if (pc?.source !== 'GOOGLE_SHEETS_PLAN') return false;
+        return areSameRescheduledSheetTask(eo, task);
+      });
 
     if (existing) {
       matchedOrderIds.add(existing.id);
@@ -1110,7 +1236,6 @@ export async function syncGooglePlanToWorkOrders(
       const pc = (eo.planningConstraints as Record<string, unknown> | null) || {};
       if (pc.source !== 'GOOGLE_SHEETS_PLAN') continue;
       if (eo.status === 'CANCELLED') continue;
-      if (eo.invoiced || eo.ftdSent) continue;
       if (eo.crmOrderId || eo.navigationOrderId) continue;
 
       const wasExplicitlyCompleted =
@@ -1123,8 +1248,17 @@ export async function syncGooglePlanToWorkOrders(
           Boolean(pc.completedViaEmailAt));
 
       const eoClientTitle = `${eo.clientName.trim().toLowerCase()}::${eo.title.trim().toLowerCase()}`;
+      const hasSheetReplacement =
+        matchedClientTitles.has(eoClientTitle) ||
+        tasks.some((t) => areSameRescheduledSheetTask(eo, t));
+
+      const isSupersededOpenDuplicate = eo.status !== 'DONE' && hasSheetReplacement;
       const isAutoClosedMovedGhost =
-        eo.status === 'DONE' && !wasExplicitlyCompleted && matchedClientTitles.has(eoClientTitle);
+        eo.status === 'DONE' && !wasExplicitlyCompleted && !eo.ftdSent && hasSheetReplacement;
+
+      if ((eo.invoiced || eo.ftdSent) && !isSupersededOpenDuplicate && !isAutoClosedMovedGhost) {
+        continue;
+      }
 
       if (eo.status === 'DONE' && !isAutoClosedMovedGhost) continue;
 
