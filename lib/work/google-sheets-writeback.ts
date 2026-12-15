@@ -839,6 +839,12 @@ export async function writeBackWorkOrderCompletedToGoogleSheet(params: {
     });
 
     if (!rowNumber) {
+      if (
+        prevPc.source !== 'GOOGLE_SHEETS_PLAN' &&
+        order.clientName.trim().toLowerCase() === 'interní / porada'
+      ) {
+        return { ok: false, reason: 'INTERNAL_MEETING_TASK' };
+      }
       // Task was created in SeePoint OS and isn't in the sheet yet — append it and color it
       const appended = await writeBackNewWorkOrderToGoogleSheet({
         organizationId: params.organizationId,
@@ -982,6 +988,12 @@ export async function writeBackWorkOrderRescheduledToGoogleSheet(params: {
     });
 
     if (!rowNumber) {
+      if (
+        prevPc.source !== 'GOOGLE_SHEETS_PLAN' &&
+        order.clientName.trim().toLowerCase() === 'interní / porada'
+      ) {
+        return { ok: false, reason: 'INTERNAL_MEETING_TASK' };
+      }
       return writeBackNewWorkOrderToGoogleSheet({
         organizationId: params.organizationId,
         workOrderId: params.workOrderId,
@@ -1070,7 +1082,7 @@ export async function flushPendingGoogleSheetWritebacks(params: {
   const errors: string[] = [];
 
   try {
-    const cutoff = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    const cutoff = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
     const scheduledCutoff = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
     const recentOrders = await prisma.workOrder.findMany({
       where: {
@@ -1079,7 +1091,7 @@ export async function flushPendingGoogleSheetWritebacks(params: {
         scheduledAt: { gte: scheduledCutoff },
       },
       orderBy: [{ scheduledAt: 'desc' }, { updatedAt: 'desc' }],
-      take: 200,
+      take: 250,
       select: {
         id: true,
         status: true,
