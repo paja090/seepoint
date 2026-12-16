@@ -17,6 +17,7 @@ import type {
   ManagerDigestSettings,
   SendBriefingsResult,
 } from '@/lib/work/daily-briefing';
+import type { OverdueUrgencySettings } from '@/lib/work/overdue-urgency';
 
 type PreviewWorker = {
   recipientName: string;
@@ -58,6 +59,7 @@ type DirectoryWorker = {
 type ApiResponse = {
   settings: DailyBriefingSettings;
   managerSettings?: ManagerDigestSettings;
+  urgencySettings?: OverdueUrgencySettings;
   directory?: DirectoryWorker[];
   managerPreview?: {
     auditedDate: string;
@@ -65,6 +67,13 @@ type ApiResponse = {
     unfinishedCount: number;
     rescheduledCount: number;
     completedCount: number;
+  };
+  urgencyPreview?: {
+    todayDate: string;
+    todayDateLabel: string;
+    totalOverdueOrders: number;
+    recipientsCount: number;
+    unassignedCount: number;
   };
   preview: {
     targetDate: string;
@@ -83,6 +92,7 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
   const [saving, setSaving] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [sendingManagerTest, setSendingManagerTest] = useState(false);
+  const [sendingUrgencyTest, setSendingUrgencyTest] = useState(false);
   const [sendingNow, setSendingNow] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -101,8 +111,16 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
     timezone: 'Europe/Prague',
     skipWeekends: false,
   });
+  const [urgencySettings, setUrgencySettings] = useState<OverdueUrgencySettings>({
+    enabled: true,
+    sendHourLocal: 8,
+    timezone: 'Europe/Prague',
+    skipWeekends: true,
+    minOverdueDays: 1,
+  });
   const [directory, setDirectory] = useState<DirectoryWorker[]>([]);
   const [managerPreview, setManagerPreview] = useState<ApiResponse['managerPreview'] | null>(null);
+  const [urgencyPreview, setUrgencyPreview] = useState<ApiResponse['urgencyPreview'] | null>(null);
   const [preview, setPreview] = useState<ApiResponse['preview'] | null>(null);
   const [recentLogs, setRecentLogs] = useState<BriefingLogItem[]>([]);
   const [notice, setNotice] = useState('');
@@ -116,8 +134,10 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
       if (!res.ok) throw new Error(data.error || 'Načtení selhalo.');
       setSettings(data.settings);
       if (data.managerSettings) setManagerSettings(data.managerSettings);
+      if (data.urgencySettings) setUrgencySettings(data.urgencySettings);
       setDirectory(data.directory || []);
       setManagerPreview(data.managerPreview ?? null);
+      setUrgencyPreview(data.urgencyPreview ?? null);
       setPreview(data.preview);
       setRecentLogs(data.recentLogs || []);
       setError('');
@@ -154,24 +174,26 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
       const res = await fetch('/api/settings/daily-briefing', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ...settings, managerSettings }),
+        body: JSON.stringify({ ...settings, managerSettings, urgencySettings }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
         settings?: DailyBriefingSettings;
         managerSettings?: ManagerDigestSettings;
+        urgencySettings?: OverdueUrgencySettings;
         error?: string;
       };
       if (!res.ok || !data.ok) throw new Error(data.error || 'Uložení selhalo.');
       if (data.settings) setSettings(data.settings);
       if (data.managerSettings) setManagerSettings(data.managerSettings);
+      if (data.urgencySettings) setUrgencySettings(data.urgencySettings);
       const recipientsLabel =
         data.settings?.recipientMode === 'SELECTED'
           ? `vybraní (${data.settings.allowedRecipientEmails.length})`
           : 'všichni pracovníci';
       setNotice(
         data.settings?.enabled
-          ? `Automatický rozesílač uložen (${recipientsLabel}, ${data.settings.sendHourLocal}:00, upozornění na změny ${data.settings.notifyChanges ? 'zapnuta' : 'vypnuta'}).`
+          ? `Automatický rozesílač uložen (${recipientsLabel}, ${data.settings.sendHourLocal}:00, ranní urgence ${data.urgencySettings?.enabled ? `${data.urgencySettings.sendHourLocal}:00` : 'vypnuta'}).`
           : 'Nastavení rozesílače bylo uloženo.'
       );
       await loadData();
@@ -243,6 +265,40 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
       setError(err instanceof Error ? err.message : 'Odeslání ranního souhrnu selhalo.');
     } finally {
       setSendingManagerTest(false);
+    }
+  }
+
+  async function handleSendTestUrgency() {
+    setSendingUrgencyTest(true);
+    setNotice('');
+    setError('');
+    try {
+      const res = await fetch('/api/settings/daily-briefing', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'send_test_overdue_urgency',
+          testEmail: currentUserEmail,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        urgencySummary?: { sentCount: number; totalOverdueOrders: number };
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.urgencySummary) {
+        throw new Error(data.error || 'Testovací urgenci se nepodařilo odeslat.');
+      }
+      setNotice(
+        data.urgencySummary.sentCount > 0
+          ? `Testovací urgence neoznačených úkolů byla odeslána na ${currentUserEmail}.`
+          : 'Testovací urgence proběhla v náhledovém režimu.'
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Odeslání testovací urgence selhalo.');
+    } finally {
+      setSendingUrgencyTest(false);
     }
   }
 
@@ -592,6 +648,61 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
                 </div>
               )}
             </div>
+
+            <div className="grid gap-4 border-t border-slate-200/80 pt-4 sm:grid-cols-3">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={urgencySettings.enabled}
+                  onChange={(e) =>
+                    setUrgencySettings((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                  className="mt-1 h-4 w-4 rounded border-slate-300 text-rose-600"
+                />
+                <div>
+                  <span className="block text-sm font-bold text-slate-900">
+                    🚨 Ranní urgence neoznačených úkolů pracovníkům
+                  </span>
+                  <span className="block text-xs text-slate-500 mt-0.5">
+                    Pošle pracovníkům urgenci za úkoly po termínu bez zeleného označení (s tlačítkem „✅ Hotovo – zazelenat“).
+                  </span>
+                </div>
+              </label>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                  <Clock size={12} className="inline mr-1" />
+                  Hodina ranní urgence
+                </label>
+                <select
+                  value={urgencySettings.sendHourLocal}
+                  onChange={(e) =>
+                    setUrgencySettings((prev) => ({
+                      ...prev,
+                      sendHourLocal: Number(e.target.value),
+                    }))
+                  }
+                  className="input w-full bg-white text-sm font-bold"
+                >
+                  {[7, 8, 9, 10, 11, 13, 15].map((h) => (
+                    <option key={h} value={h}>
+                      {String(h).padStart(2, '0')}:00 (Po–Pá, čas ČR)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {urgencyPreview && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50/60 px-3.5 py-2.5 text-xs text-rose-900">
+                  <div className="font-bold">Aktuálně po termínu bez označení:</div>
+                  <div className="mt-1 flex flex-wrap gap-2 font-semibold">
+                    <span>{urgencyPreview.totalOverdueOrders} úkolů</span>
+                    <span>·</span>
+                    <span>{urgencyPreview.recipientsCount} pracovníků k urgenci</span>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -627,6 +738,18 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
               <Send size={14} />
               <span>
                 {sendingManagerTest ? 'Odesílám souhrn…' : 'Test ranního souhrnu manažerovi'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSendTestUrgency()}
+              disabled={sendingUrgencyTest || !currentUserEmail}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs font-black text-rose-900 hover:bg-rose-100 transition disabled:opacity-50"
+            >
+              <Send size={14} />
+              <span>
+                {sendingUrgencyTest ? 'Odesílám urgenci…' : 'Test urgence neoznačených úkolů'}
               </span>
             </button>
 
@@ -749,6 +872,11 @@ export function DailyBriefingSettingsCard({ currentUserEmail }: { currentUserEma
                       {log.template === 'worker-plan-change' && (
                         <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-black text-sky-800">
                           🔄 Změna
+                        </span>
+                      )}
+                      {log.template === 'worker-overdue-urgency' && (
+                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-800">
+                          🚨 Urgence
                         </span>
                       )}
                       <span className="font-bold text-slate-800">

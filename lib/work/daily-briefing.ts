@@ -102,6 +102,8 @@ export type TodayOpenTaskItem = {
   priority: string;
   priorityLabel: string;
   scheduledTimeLabel?: string;
+  scheduledDateLabel?: string;
+  overdueDays?: number;
   address?: string | null;
   detailUrl: string;
   completeUrl?: string;
@@ -816,9 +818,18 @@ export function assembleWorkerBriefings(input: {
     }
   }
 
-  // 2b. Process today's open (unfinished) WorkOrders so workers can close/reschedule them in the same email
+  // 2b. Process today's + overdue open (unfinished) WorkOrders so workers can close/reschedule them in the same email
+  const todayDayMs = new Date(`${todayDate}T00:00:00Z`).getTime();
   for (const order of input.todayOrders ?? []) {
     if (!order.assignments.length) continue;
+    const schedDayIso = dayInZone(order.scheduledAt, timezone);
+    const schedDayMs = new Date(`${schedDayIso}T00:00:00Z`).getTime();
+    const overdueDays =
+      Number.isFinite(todayDayMs) && Number.isFinite(schedDayMs) && schedDayMs < todayDayMs
+        ? Math.max(1, Math.round((todayDayMs - schedDayMs) / (24 * 60 * 60 * 1000)))
+        : 0;
+    const scheduledDateLabel = overdueDays > 0 ? formatCzechFullDate(schedDayIso) : undefined;
+
     for (const assignment of order.assignments) {
       const matches = matchWorkerAssignment(assignment, input.directory);
       for (const recipient of matches) {
@@ -839,6 +850,8 @@ export function assembleWorkerBriefings(input: {
             workPriorityLabels[order.priority as keyof typeof workPriorityLabels] ||
             order.priority,
           scheduledTimeLabel: timeMatch ? timeMatch[1] : undefined,
+          scheduledDateLabel,
+          overdueDays: overdueDays > 0 ? overdueDays : undefined,
           address: order.locationNote || null,
           detailUrl: `${baseUrl}/work/${order.id}`,
           completeUrl: buildEmailActionLink(
@@ -881,6 +894,8 @@ export function assembleWorkerBriefings(input: {
       });
 
       b.todayOpenTasks.sort((a, bTask) => {
+        const overdueDiff = (bTask.overdueDays ?? 0) - (a.overdueDays ?? 0);
+        if (overdueDiff !== 0) return overdueDiff;
         const rankDiff = (PRIORITY_RANK[a.priority] ?? 2) - (PRIORITY_RANK[bTask.priority] ?? 2);
         if (rankDiff !== 0) return rankDiff;
         return a.title.localeCompare(bTask.title, 'cs');
@@ -1024,15 +1039,17 @@ export function renderWorkerDailyBriefingEmail(
     todayOpen.length > 0
       ? `<div style="margin:0 0 18px;border:1px solid #fcd34d;border-radius:16px;padding:16px 16px 6px;background:#fffbeb;">
           <div style="font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:#b45309;margin-bottom:4px;">
-            ⏳ Kontrola dneška${briefing.todayDateLabel ? ` · ${escapeHtml(briefing.todayDateLabel)}` : ''}
+            ⏳ Kontrola dneška & neuzavřených úkolů${briefing.todayDateLabel ? ` · ${escapeHtml(briefing.todayDateLabel)}` : ''}
           </div>
           <h2 style="margin:0 0 10px;font-size:16px;line-height:1.3;font-weight:900;color:#78350f;">
-            Stihli jste dnes tyto úkoly? Označte stav jedním kliknutím:
+            Stihli jste tyto úkoly? Označte stav jedním kliknutím (zazelenají se i v tabulce):
           </h2>
           ${batchTodayBarHtml}
           ${todayOpen
             .map((t, idx) => {
+              const isOverdueItem = (t.overdueDays ?? 0) > 0;
               const metaParts = [escapeHtml(t.clientName), escapeHtml(t.workTypeLabel)];
+              if (t.scheduledDateLabel) metaParts.push(`Původně: ${escapeHtml(t.scheduledDateLabel)}`);
               if (t.scheduledTimeLabel) metaParts.push(`⏰ ${escapeHtml(t.scheduledTimeLabel)}`);
               if (t.address) metaParts.push(escapeHtml(t.address));
               const btns: string[] = [];
@@ -1050,7 +1067,12 @@ export function renderWorkerDailyBriefingEmail(
                 `<a href="${escapeHtml(t.detailUrl)}" style="display:inline-block;margin:6px 0 0 0;padding:9px 12px;border-radius:9px;background:#ffffff;border:1px solid #e2e8f0;color:#334155;font-size:12px;font-weight:700;text-decoration:none;">Detail →</a>`
               );
               return `
-                <div style="margin:0 0 10px;border:1px solid #fde68a;border-radius:12px;padding:13px 14px;background:#ffffff;">
+                <div style="margin:0 0 10px;border:1px solid ${isOverdueItem ? '#fca5a5' : '#fde68a'};border-radius:12px;padding:13px 14px;background:${isOverdueItem ? '#fff1f2' : '#ffffff'};">
+                  ${
+                    isOverdueItem
+                      ? `<div style="margin:0 0 5px;"><span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#dc2626;color:#ffffff;font-size:10.5px;font-weight:900;text-transform:uppercase;">🚨 Urgence · ${t.overdueDays} ${t.overdueDays === 1 ? 'den' : (t.overdueDays ?? 0) < 5 ? 'dny' : 'dní'} po termínu (neoznačeno)</span></div>`
+                      : ''
+                  }
                   <div style="font-size:15px;font-weight:800;color:#0f172a;margin:0 0 4px;">
                     ${idx + 1}. ${escapeHtml(t.title)}
                   </div>
@@ -1365,7 +1387,7 @@ export async function loadDailyBriefingsForOrganization(
   const todayDate = addCalendarDays(targetDate, -1);
   const { start, end } = getDayBoundsUtc(targetDate, timezone);
   const { start: todayStart, end: todayEnd } = getDayBoundsUtc(todayDate, timezone);
-  const overdueLookbackStart = new Date(todayStart.getTime() - 14 * 24 * 60 * 60 * 1000);
+  const overdueLookbackStart = new Date(todayStart.getTime() - 60 * 24 * 60 * 60 * 1000);
 
   const [orders, todayOrders, fieldPlans, directory] = await Promise.all([
     prisma.workOrder.findMany({

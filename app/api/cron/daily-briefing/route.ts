@@ -25,8 +25,14 @@ import {
   sendSalespersonActionPlans,
   shouldSendSalesCoachOnDate,
 } from '@/lib/sales/salesperson-coach';
-import { sanitizeOwnerEmailDigestSettings } from '@/lib/planner/owner-reports';
+import {
+  sanitizeOwnerEmailDigestSettings,
+} from '@/lib/planner/owner-reports';
 import { sendOwnerExecutiveDigestForOrganization } from '@/lib/planner/owner-digest-delivery';
+import {
+  getOverdueUrgencySettings,
+  sendOverdueUrgenciesForOrganization,
+} from '@/lib/work/overdue-urgency';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -35,7 +41,8 @@ export const maxDuration = 300;
  * Automated Cron Endpoint for:
  * 1) Combined Next-Day Worker Daily Plan + Today Check-out E-mails (default 17:00 Prague)
  * 2) Morning Manager Recap Digest of yesterday's open/rescheduled/completed tasks (default 07:00 Prague)
- * 3) Hourly plan-change alerts for later edits to today's/tomorrow's work plan
+ * 3) Morning Worker Overdue Urgency Nudge for unmarked overdue tasks (default 08:00 Prague, Mon-Fri)
+ * 4) Hourly plan-change alerts for later edits to today's/tomorrow's work plan
  *
  * Scheduled hourly in vercel.json ("0 * * * *") and stays idempotent via EmailLog.
  */
@@ -103,6 +110,13 @@ async function handleCronExecution(request: Request) {
       skippedAlreadySentCount: number;
       skippedEmpty: boolean;
     };
+    overdueUrgency?: {
+      todayDate: string;
+      sentCount: number;
+      skippedAlreadySentCount: number;
+      recipientsCount: number;
+      totalOverdueOrders: number;
+    };
     ownerDigest?: {
       date: string;
       sentCount: number;
@@ -136,9 +150,10 @@ async function handleCronExecution(request: Request) {
       },
       async () => {
         requireTenantContext();
-        const [settings, managerSettings] = await Promise.all([
+        const [settings, managerSettings, urgencySettings] = await Promise.all([
           getDailyBriefingSettings(org.id),
           getManagerDigestSettings(org.id),
+          getOverdueUrgencySettings(org.id),
         ]);
         const ownerDefaults =
           org.plannerDefaults && typeof org.plannerDefaults === 'object' && !Array.isArray(org.plannerDefaults)
@@ -152,6 +167,8 @@ async function handleCronExecution(request: Request) {
         const workerLocalHour = getLocalHour(now, settings.timezone);
         const managerLocalHour = getLocalHour(now, managerSettings.timezone);
         const managerTodayDate = dayInZone(now, managerSettings.timezone);
+        const urgencyLocalHour = getLocalHour(now, urgencySettings.timezone);
+        const urgencyTodayDate = dayInZone(now, urgencySettings.timezone);
         const ownerLocalHour = getLocalHour(now, ownerEmailSettings.timezone);
         const ownerTodayDate = dayInZone(now, ownerEmailSettings.timezone);
         const coachLocalHour = getLocalHour(now, salesCoachSettings.timezone);
@@ -161,7 +178,10 @@ async function handleCronExecution(request: Request) {
         const shouldRunWorkers =
           canWork &&
           (isForceRun
-            ? typeParam !== 'manager' && typeParam !== 'owner' && typeParam !== 'sales_coach'
+            ? typeParam !== 'manager' &&
+              typeParam !== 'owner' &&
+              typeParam !== 'sales_coach' &&
+              typeParam !== 'overdue_urgency'
             : settings.enabled &&
               workerLocalHour === settings.sendHourLocal &&
               !(settings.skipWeekends && isWeekendDate(targetDate)));
@@ -173,6 +193,14 @@ async function handleCronExecution(request: Request) {
             : managerSettings.enabled &&
               managerLocalHour === managerSettings.sendHourLocal &&
               !(managerSettings.skipWeekends && isWeekendDate(managerTodayDate)));
+
+        const shouldRunOverdueUrgency =
+          canWork &&
+          (isForceRun
+            ? typeParam === 'overdue_urgency'
+            : urgencySettings.enabled &&
+              urgencyLocalHour === urgencySettings.sendHourLocal &&
+              !(urgencySettings.skipWeekends && isWeekendDate(urgencyTodayDate)));
 
         const shouldRunOwner = isForceRun
           ? typeParam === 'owner'
@@ -191,7 +219,13 @@ async function handleCronExecution(request: Request) {
         const shouldCheckPlanChanges =
           canWork && !isForceRun && settings.enabled && settings.notifyChanges;
 
-        if (!shouldRunWorkers && !shouldRunManager && !shouldRunOwner && !shouldRunSalesCoach) {
+        if (
+          !shouldRunWorkers &&
+          !shouldRunManager &&
+          !shouldRunOverdueUrgency &&
+          !shouldRunOwner &&
+          !shouldRunSalesCoach
+        ) {
           const changeSummary = shouldCheckPlanChanges
             ? await notifyWorkerPlanChangesForOrganization(org.id, { now }).catch((err) => {
                 console.warn('[cron/daily-briefing] Plan change alerts failed:', err);
@@ -205,6 +239,7 @@ async function handleCronExecution(request: Request) {
             reason:
               !settings.enabled &&
               !managerSettings.enabled &&
+              !urgencySettings.enabled &&
               !ownerEmailSettings.enabled &&
               !salesCoachSettings.enabled
                 ? 'briefing_disabled'
@@ -221,7 +256,7 @@ async function handleCronExecution(request: Request) {
           };
         }
 
-        // Keep SeePoint Google Sheets plan & sales fresh right before dispatching briefings or manager recap
+        // Keep SeePoint Google Sheets plan & sales fresh right before dispatching briefings, urgencies, or manager recap
         if (isSeePointOrganization(org)) {
           if (canWork) {
             try {
@@ -247,6 +282,16 @@ async function handleCronExecution(request: Request) {
         const managerSummary = shouldRunManager
           ? await sendManagerMorningDigestForOrganization(org.id, {
               force: isForceRun,
+            })
+          : undefined;
+
+        const urgencySummary = shouldRunOverdueUrgency
+          ? await sendOverdueUrgenciesForOrganization(org.id, {
+              now,
+              force: isForceRun,
+            }).catch((err) => {
+              console.warn('[cron/daily-briefing] Overdue urgency send failed:', err);
+              return undefined;
             })
           : undefined;
 
@@ -303,6 +348,17 @@ async function handleCronExecution(request: Request) {
                   sentCount: managerSummary.sentCount,
                   skippedAlreadySentCount: managerSummary.skippedAlreadySentCount,
                   skippedEmpty: managerSummary.skippedEmpty,
+                },
+              }
+            : {}),
+          ...(urgencySummary
+            ? {
+                overdueUrgency: {
+                  todayDate: urgencySummary.todayDate,
+                  sentCount: urgencySummary.sentCount,
+                  skippedAlreadySentCount: urgencySummary.skippedAlreadySentCount,
+                  recipientsCount: urgencySummary.recipientsCount,
+                  totalOverdueOrders: urgencySummary.totalOverdueOrders,
                 },
               }
             : {}),

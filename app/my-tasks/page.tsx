@@ -10,9 +10,18 @@ import { syncUnlinkedDispatchPointsInTransaction } from '@/lib/dispatch/dispatch
 
 export const dynamic = 'force-dynamic';
 
-export default async function MyTasksPage() {
+export default async function MyTasksPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const user = await requirePageAccess('myTasks');
   if (!canAccess(user.role, 'myTasks')) return <AppShell><AccessDenied /></AppShell>;
+  const resolvedParams = searchParams ? await searchParams : {};
+  const rawFilter = Array.isArray(resolvedParams.filter)
+    ? resolvedParams.filter[0]
+    : resolvedParams.filter;
+  const initialOverdueOnly = rawFilter === 'overdue';
 
   // Ensure active dispatch intake points are reflected in WorkOrders.
   // Best-effort: a sync problem must never block the worker from seeing their tasks.
@@ -138,6 +147,7 @@ export default async function MyTasksPage() {
             tasks={formattedTasks}
             currentUserId={user.id}
             currentUserName={currentUserName}
+            initialOverdueOnly={initialOverdueOnly}
           />
         </section>
       </div>
