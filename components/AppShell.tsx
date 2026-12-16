@@ -7,6 +7,8 @@ import { SubscriptionStatusBanner } from './SubscriptionStatusBanner';
 import { getVisibleNavigation } from '@/lib/navigation';
 import { hasModuleAccess } from '@/lib/module-policy';
 import { evaluateSubscriptionState } from '@/lib/subscription';
+import { getPersonalOverdueSummaryForUser } from '@/lib/work/overdue-urgency';
+import { PersonalOverdueUrgencyStrip } from './work/PersonalOverdueUrgencyStrip';
 
 export async function AppShell({ children, allowPasswordChange = false }: { children: React.ReactNode; allowPasswordChange?: boolean }) {
   const user = await getCurrentUser();
@@ -15,6 +17,8 @@ export async function AppShell({ children, allowPasswordChange = false }: { chil
 
   const subscription = user.organization ? evaluateSubscriptionState(user.organization) : null;
   const visibleHubs = getVisibleNavigation(user);
+  const canAccessWork = hasModuleAccess(user, 'work', 'work');
+  const canAccessMyTasks = hasModuleAccess(user, 'myTasks', 'myTasks');
   const canUseTeamCamera = Boolean(
     user.organizationId &&
       user.organization?.isActive &&
@@ -23,31 +27,48 @@ export async function AppShell({ children, allowPasswordChange = false }: { chil
       (hasModuleAccess(user, 'photoDocumentation', 'photoDocumentation') ||
         hasModuleAccess(user, 'navigation', 'navigationProjects') ||
         hasModuleAccess(user, 'carriers', 'carriers') ||
-        hasModuleAccess(user, 'work', 'work'))
+        canAccessWork)
   );
   const utilityAccess = { team: hasModuleAccess(user, 'employees', 'team'), photos: canUseTeamCamera };
 
   const userName = user.employee
     ? `${user.employee.firstName} ${user.employee.lastName}`.trim()
-    : user.email || 'Uživatel';
+    : user.name || user.email || 'Uživatel';
 
-  const employeePhoto = user.employee?.id
-    ? await prisma.photo.findFirst({
-        where: { employeeId: user.employee.id, isPrimary: true },
-        select: { url: true },
-        orderBy: { createdAt: 'desc' },
-      }).catch(() => null)
-    : null;
+  const [employeePhoto, employees, personalOverdue] = await Promise.all([
+    user.employee?.id
+      ? prisma.photo
+          .findFirst({
+            where: { employeeId: user.employee.id, isPrimary: true },
+            select: { url: true },
+            orderBy: { createdAt: 'desc' },
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
+    user.organizationId
+      ? prisma.employee
+          .findMany({
+            where: { isActive: true },
+            select: { id: true, firstName: true, lastName: true, position: true },
+            orderBy: { firstName: 'asc' },
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+    user.organizationId && !allowPasswordChange && (canAccessWork || canAccessMyTasks)
+      ? getPersonalOverdueSummaryForUser({
+          organizationId: user.organizationId,
+          userId: user.id,
+          userFullName: userName,
+          userFirstName: user.employee?.firstName || userName.split(/\s+/)[0] || null,
+        }).catch(() => ({ count: 0, maxOverdueDays: 0 }))
+      : Promise.resolve({ count: 0, maxOverdueDays: 0 }),
+  ]);
 
   const avatarUrl = employeePhoto?.url || null;
-
-  const employees = user.organizationId
-    ? await prisma.employee.findMany({
-        where: { isActive: true },
-        select: { id: true, firstName: true, lastName: true, position: true },
-        orderBy: { firstName: 'asc' },
-      }).catch(() => [])
-    : [];
+  const overdueActionHref =
+    ['ADMIN', 'MANAGER'].includes(user.role) && canAccessWork
+      ? '/work?filter=overdue'
+      : '/my-tasks?filter=overdue';
 
   return (
     <ResponsiveAppShell
@@ -75,6 +96,13 @@ export async function AppShell({ children, allowPasswordChange = false }: { chil
     >
       {subscription?.banner && ['ADMIN', 'MANAGER'].includes(user.role) ? (
         <SubscriptionStatusBanner banner={subscription.banner} />
+      ) : null}
+      {personalOverdue.count > 0 ? (
+        <PersonalOverdueUrgencyStrip
+          overdueCount={personalOverdue.count}
+          maxOverdueDays={personalOverdue.maxOverdueDays}
+          actionHref={overdueActionHref}
+        />
       ) : null}
       {children}
     </ResponsiveAppShell>

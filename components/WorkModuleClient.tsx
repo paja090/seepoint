@@ -27,6 +27,7 @@ import { WorkPlanListView, type WorkOrderData } from './WorkPlanListView';
 import { WorkInvoicingView } from './WorkInvoicingView';
 import { RescheduleOrderModal } from './RescheduleOrderModal';
 import { WorkOrderForm } from './WorkOrderForm';
+import { OverdueUrgencyPanel } from './work/OverdueUrgencyPanel';
 import type { WorkOrderStatus, WorkPriority, WorkType } from '@prisma/client';
 import type { WorkCategory } from '@/lib/work-categories';
 import type { TodayCrewRouteSummary } from '@/lib/field-planning/order-route-mapper';
@@ -92,6 +93,7 @@ export function WorkModuleClient({
   );
   const [ordersList, setOrdersList] = useState<WorkOrderData[]>(orders);
   const [selectedFilter, setSelectedFilter] = useState<WorkQuickFilter>(initialFilter || 'open');
+  const [urgencyWorkerFilter, setUrgencyWorkerFilter] = useState<string | null>(null);
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'WORKSHOP' | 'FIELD' | 'ROUTED' | 'UNROUTED'>('ALL');
   const [syncingGoogle, setSyncingGoogle] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -248,11 +250,20 @@ export function WorkModuleClient({
       })
     : null;
 
-  // Filter orders based on active stat tile selection and scope filter
+  // Filter orders based on active stat tile selection, scope filter, and urgency worker filter
   const filteredOrders = scopeFilteredOrders.filter((o) => {
     const d = new Date(o.scheduledAt);
     const isCompleted = ['DONE', 'CANCELLED'].includes(o.status);
     const overdue = isWorkOrderOverdue(o, now);
+
+    if (urgencyWorkerFilter) {
+      if (!overdue) return false;
+      const names = (o.assignments || []).map((a) => a.workerName.trim()).filter(Boolean);
+      if (urgencyWorkerFilter === '__UNASSIGNED__') {
+        return names.length === 0;
+      }
+      return names.some((n) => n.toLowerCase() === urgencyWorkerFilter.toLowerCase());
+    }
 
     if (selectedFilter === 'open') return !isCompleted;
     if (selectedFilter === 'overdue') return overdue;
@@ -560,16 +571,31 @@ export function WorkModuleClient({
         </section>
       )}
 
+      {/* OVERDUE UNMARKED TASKS URGENCY & 1-CLICK NUDGE PANEL */}
+      <OverdueUrgencyPanel
+        orders={scopeFilteredOrders}
+        canManage={canCreateWorkOrder}
+        selectedWorkerFilter={urgencyWorkerFilter}
+        onSelectWorkerFilter={setUrgencyWorkerFilter}
+        onActivateOverdueFilter={() => {
+          setSelectedFilter('overdue');
+          if (activeTab === 'day' || activeTab === 'invoicing') {
+            setActiveTab('list');
+          }
+        }}
+      />
+
       {/* STAT TILES / QUICK FILTERS */}
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-7">
         <button
           type="button"
           onClick={() => {
+            setUrgencyWorkerFilter(null);
             setSelectedFilter(selectedFilter === 'open' ? 'all' : 'open');
             if (activeTab === 'invoicing') setActiveTab('day');
           }}
           className={`rounded-2xl border p-4 text-left transition ${
-            selectedFilter === 'open'
+            selectedFilter === 'open' && !urgencyWorkerFilter
               ? 'border-emerald-500 bg-emerald-50/90 ring-2 ring-emerald-500/30'
               : 'border-slate-200 bg-white hover:border-slate-300 shadow-sm'
           }`}
@@ -585,7 +611,8 @@ export function WorkModuleClient({
         <button
           type="button"
           onClick={() => {
-            const next = selectedFilter === 'overdue' ? 'open' : 'overdue';
+            setUrgencyWorkerFilter(null);
+            const next = selectedFilter === 'overdue' && !urgencyWorkerFilter ? 'open' : 'overdue';
             setSelectedFilter(next);
             if (next === 'overdue' && (activeTab === 'day' || activeTab === 'invoicing')) {
               setActiveTab('list');

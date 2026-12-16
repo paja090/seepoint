@@ -17,6 +17,12 @@ import {
   isSeePointOrganization,
   syncGooglePlanToWorkOrders,
 } from '@/lib/work/google-sheets-sync';
+import {
+  getOverdueUrgencySettings,
+  loadOverdueUrgenciesForOrganization,
+  saveOverdueUrgencySettings,
+  sendOverdueUrgenciesForOrganization,
+} from '@/lib/work/overdue-urgency';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,24 +30,31 @@ export async function GET(request: Request) {
   try {
     const { organizationId } = await requireOrganizationRole('ADMIN', 'MANAGER');
     const baseUrl = getAppOrigin(request);
-    const [settings, managerSettings] = await Promise.all([
+    const [settings, managerSettings, urgencySettings] = await Promise.all([
       getDailyBriefingSettings(organizationId),
       getManagerDigestSettings(organizationId),
+      getOverdueUrgencySettings(organizationId),
     ]);
 
-    const [preview, managerPreview, directory, recentLogs] = await Promise.all([
+    const [preview, managerPreview, urgencyPreview, directory, recentLogs] = await Promise.all([
       loadDailyBriefingsForOrganization(organizationId, { baseUrl }),
       loadManagerMorningDigestForOrganization(organizationId, { baseUrl }),
+      loadOverdueUrgenciesForOrganization(organizationId, { baseUrl }),
       loadOrganizationWorkerDirectory(organizationId),
       prisma.emailLog.findMany({
         where: {
           organizationId,
           template: {
-            in: ['worker-daily-briefing', 'worker-plan-change', 'manager-morning-digest'],
+            in: [
+              'worker-daily-briefing',
+              'worker-plan-change',
+              'manager-morning-digest',
+              'worker-overdue-urgency',
+            ],
           },
         },
         orderBy: { sentAt: 'desc' },
-        take: 25,
+        take: 30,
         select: {
           id: true,
           template: true,
@@ -57,6 +70,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       settings,
       managerSettings,
+      urgencySettings,
       directory: directory
         .map((d) => ({
           fullName: d.fullName,
@@ -70,6 +84,13 @@ export async function GET(request: Request) {
         unfinishedCount: managerPreview.unfinishedItems.length,
         rescheduledCount: managerPreview.rescheduledItems.length,
         completedCount: managerPreview.completedItems.length,
+      },
+      urgencyPreview: {
+        todayDate: urgencyPreview.todayDate,
+        todayDateLabel: urgencyPreview.todayDateLabel,
+        totalOverdueOrders: urgencyPreview.totalOverdueOrders,
+        recipientsCount: urgencyPreview.urgencies.length,
+        unassignedCount: urgencyPreview.unassignedTasks.length,
       },
       preview: {
         targetDate: preview.targetDate,
@@ -125,20 +146,30 @@ export async function PUT(request: Request) {
         timezone?: string;
         skipWeekends?: boolean;
       };
+      urgencySettings?: {
+        enabled?: boolean;
+        sendHourLocal?: number;
+        timezone?: string;
+        skipWeekends?: boolean;
+        minOverdueDays?: number;
+      };
     } | null;
 
     if (!body) {
       return NextResponse.json({ error: 'Neplatný formát požadavku.' }, { status: 400 });
     }
 
-    const { managerSettings: managerInput, ...workerInput } = body;
-    const [settings, managerSettings] = await Promise.all([
+    const { managerSettings: managerInput, urgencySettings: urgencyInput, ...workerInput } = body;
+    const [settings, managerSettings, urgencySettings] = await Promise.all([
       saveDailyBriefingSettings(organizationId, workerInput),
       managerInput
         ? saveManagerDigestSettings(organizationId, managerInput)
         : getManagerDigestSettings(organizationId),
+      urgencyInput
+        ? saveOverdueUrgencySettings(organizationId, urgencyInput)
+        : getOverdueUrgencySettings(organizationId),
     ]);
-    return NextResponse.json({ ok: true, settings, managerSettings });
+    return NextResponse.json({ ok: true, settings, managerSettings, urgencySettings });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Změnu se nepodařilo uložit.';
     return NextResponse.json({ error: message }, { status: 403 });
@@ -150,7 +181,13 @@ export async function POST(request: Request) {
     const { organizationId, user } = await requireOrganizationRole('ADMIN', 'MANAGER');
     const baseUrl = getAppOrigin(request);
     const body = (await request.json().catch(() => null)) as {
-      action?: 'send_test' | 'send_now' | 'sync_and_preview' | 'send_test_manager_digest';
+      action?:
+        | 'send_test'
+        | 'send_now'
+        | 'sync_and_preview'
+        | 'send_test_manager_digest'
+        | 'send_test_overdue_urgency'
+        | 'send_overdue_urgency_now';
       testEmail?: string;
       targetDate?: string;
       force?: boolean;
@@ -195,6 +232,23 @@ export async function POST(request: Request) {
         baseUrl,
       });
       return NextResponse.json({ ok: true, digestSummary });
+    }
+
+    if (body.action === 'send_test_overdue_urgency') {
+      const targetEmail = (body.testEmail || user.email || '').trim();
+      const urgencySummary = await sendOverdueUrgenciesForOrganization(organizationId, {
+        testRecipientEmail: targetEmail,
+        baseUrl,
+      });
+      return NextResponse.json({ ok: true, urgencySummary });
+    }
+
+    if (body.action === 'send_overdue_urgency_now') {
+      const urgencySummary = await sendOverdueUrgenciesForOrganization(organizationId, {
+        force: true,
+        baseUrl,
+      });
+      return NextResponse.json({ ok: true, urgencySummary });
     }
 
     if (body.action === 'send_now') {

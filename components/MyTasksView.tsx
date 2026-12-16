@@ -51,12 +51,19 @@ export type MyTaskItem = {
 export function MyTasksView({
   tasks,
   currentUserName,
+  initialOverdueOnly = false,
 }: {
   tasks: MyTaskItem[];
   currentUserId?: string;
   currentUserName: string;
+  initialOverdueOnly?: boolean;
 }) {
-  const [activeFilter, setActiveFilter] = useState<'ACTIVE' | 'ALL' | 'IN_PROGRESS' | 'DONE'>('ACTIVE');
+  const overdueTasks = tasks.filter(
+    (t) => t.status !== 'DONE' && getWorkOrderOverdueInfo(t).isOverdue
+  );
+  const [activeFilter, setActiveFilter] = useState<'ACTIVE' | 'OVERDUE' | 'ALL' | 'IN_PROGRESS' | 'DONE'>(
+    initialOverdueOnly && overdueTasks.length > 0 ? 'OVERDUE' : 'ACTIVE'
+  );
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
   const [completionNote, setCompletionNote] = useState('');
@@ -65,6 +72,7 @@ export function MyTasksView({
   const [errorMsg, setErrorMsg] = useState('');
 
   const filteredTasks = tasks.filter((t) => {
+    if (activeFilter === 'OVERDUE') return t.status !== 'DONE' && getWorkOrderOverdueInfo(t).isOverdue;
     if (activeFilter === 'ACTIVE') return t.status !== 'DONE';
     if (activeFilter === 'IN_PROGRESS') return t.status === 'IN_PROGRESS';
     if (activeFilter === 'DONE') return t.status === 'DONE';
@@ -116,6 +124,19 @@ export function MyTasksView({
           >
             Aktivní zakázky ({tasks.filter((t) => t.status !== 'DONE').length})
           </button>
+          {overdueTasks.length > 0 && (
+            <button
+              onClick={() => setActiveFilter('OVERDUE')}
+              className={`rounded-xl px-3 py-1.5 transition flex items-center gap-1 ${
+                activeFilter === 'OVERDUE'
+                  ? 'bg-rose-600 text-white shadow-sm font-black'
+                  : 'text-rose-700 hover:text-rose-900 bg-rose-50'
+              }`}
+            >
+              <AlertTriangle size={13} />
+              <span>Po termínu ({overdueTasks.length})</span>
+            </button>
+          )}
           <button
             onClick={() => setActiveFilter('IN_PROGRESS')}
             className={`rounded-xl px-3 py-1.5 transition ${activeFilter === 'IN_PROGRESS' ? 'bg-sky-600 text-white shadow-sm font-black' : 'text-slate-700 hover:text-slate-900'}`}
@@ -137,6 +158,36 @@ export function MyTasksView({
           </button>
         </div>
       </div>
+
+      {overdueTasks.length > 0 && (
+        <div className="flex flex-col gap-2.5 rounded-2xl border border-rose-300 bg-rose-50/90 p-4 text-xs text-rose-950 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle size={18} className="text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-black">
+                🚨 Máte {overdueTasks.length}{' '}
+                {overdueTasks.length === 1
+                  ? 'úkol po termínu neoznačený jako hotový'
+                  : overdueTasks.length <= 4
+                  ? 'úkoly po termínu neoznačené jako hotové'
+                  : 'úkolů po termínu neoznačených jako hotové'}
+              </p>
+              <p className="mt-0.5 font-medium text-rose-900/85">
+                Pokud je práce hotová, klikněte u úkolu na „Dokončit“ – úkol se uzavře a automaticky se zazelená i ve sdílené tabulce Plán práce.
+              </p>
+            </div>
+          </div>
+          {activeFilter !== 'OVERDUE' && (
+            <button
+              type="button"
+              onClick={() => setActiveFilter('OVERDUE')}
+              className="shrink-0 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-black text-white hover:bg-rose-700 transition cursor-pointer"
+            >
+              Zobrazit po termínu ({overdueTasks.length})
+            </button>
+          )}
+        </div>
+      )}
 
       {successMsg && (
         <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs font-bold text-emerald-900 flex items-center gap-2">
