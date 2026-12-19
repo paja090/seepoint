@@ -12,6 +12,8 @@ import {
   addCalendarDays,
   buildEmailActionLink,
   formatCzechFullDate,
+  getCurrentMonthOverdueFloorIso,
+  getCurrentMonthOverdueStartUtc,
   getDayBoundsUtc,
   isBriefingRecipientAllowed,
   getDailyBriefingSettings,
@@ -239,9 +241,12 @@ export function assembleOverdueUrgencies(input: {
   const unassignedTasks: OverdueUrgencyAssembly['unassignedTasks'] = [];
   let qualifyingOrderCount = 0;
 
+  const currentMonthFloorIso = getCurrentMonthOverdueFloorIso(input.todayDate);
+
   for (const order of input.overdueOrders) {
     if (order.status === 'DONE' || order.status === 'CANCELLED') continue;
     const schedIso = dayInZone(order.scheduledAt, timezone);
+    if (schedIso < currentMonthFloorIso) continue;
     const overdueDays = computeCalendarOverdueDays(schedIso, input.todayDate);
     if (overdueDays < minOverdueDays) continue;
 
@@ -662,7 +667,7 @@ export async function loadOverdueUrgenciesForOrganization(
   const timezone = urgencySettings.timezone || DEFAULT_BRIEFING_TIMEZONE;
   const todayDate = dayInZone(now, timezone);
   const { start: todayStart } = getDayBoundsUtc(todayDate, timezone);
-  const lookbackStart = new Date(todayStart.getTime() - 60 * 24 * 60 * 60 * 1000);
+  const lookbackStart = getCurrentMonthOverdueStartUtc(todayDate, timezone);
 
   const overdueOrders = await prisma.workOrder.findMany({
     where: {
@@ -1012,7 +1017,7 @@ export async function getPersonalOverdueSummaryForUser(params: {
   const now = params.now ?? new Date();
   const todayDate = dayInZone(now, DEFAULT_BRIEFING_TIMEZONE);
   const { start: todayStart } = getDayBoundsUtc(todayDate, DEFAULT_BRIEFING_TIMEZONE);
-  const lookbackStart = new Date(todayStart.getTime() - 60 * 24 * 60 * 60 * 1000);
+  const lookbackStart = getCurrentMonthOverdueStartUtc(todayDate, DEFAULT_BRIEFING_TIMEZONE);
 
   const openOverdue = await prisma.workOrder.findMany({
     where: {

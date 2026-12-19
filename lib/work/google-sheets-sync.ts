@@ -595,10 +595,17 @@ function parseGooglePlanRows(
     const requestedBy = parseZadavatel(rawZadal);
 
     // When XLSX cell colors are available, green fill (or FTD=ANO) is the source of truth
-    // for completion across the active 60-day window so overdue uncolored/red tasks are NOT
-    // prematurely auto-closed after 7 days. CSV-only fallback retains 7 days.
-    const archiveDays = hasColorMetadata ? 60 : 7;
-    const archiveCutoff = new Date(todayStart.getTime() - archiveDays * 24 * 60 * 60 * 1000);
+    // for completion throughout the current calendar month (with a 3-day rollover on days 1..3
+    // of a new month); older historical months are archived automatically. CSV fallback retains 7 days.
+    const currentMonthStart = new Date(Date.UTC(refYear, refMonth, 1, 0, 0, 0));
+    const threeDaysAgo = new Date(todayStart.getTime() - 3 * 24 * 60 * 60 * 1000);
+    const xlsxMonthFloor =
+      refDate <= 3 && threeDaysAgo.getTime() < currentMonthStart.getTime()
+        ? threeDaysAgo
+        : currentMonthStart;
+    const archiveCutoff = hasColorMetadata
+      ? xlsxMonthFloor
+      : new Date(todayStart.getTime() - 7 * 24 * 60 * 60 * 1000);
     let status: WorkOrderStatus;
     if (isFtdSent || isCompletedByColor) {
       status = 'DONE';

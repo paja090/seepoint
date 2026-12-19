@@ -44,6 +44,21 @@ export async function syncCrmOrderToWorkOrderInTransaction(
     return null;
   }
 
+  // Historical pre-system navigation contracts (ZAK-HIST-* / HIST-NAV-* / HISTORICAL_CONTRACT)
+  // whose boards already hang must not generate new open "Montáž: Historická navigace" WorkOrders
+  // unless a new un-installed realization was added.
+  const hasPendingRealization = crmOrder.realizations.some(
+    (r) => !['INSTALLED', 'PHOTOGRAPHED', 'DELIVERED_TO_CLIENT', 'COMPLETED'].includes(r.status)
+  );
+  const isHistoricalContract =
+    crmOrder.orderNumber.startsWith('ZAK-HIST-') ||
+    crmOrder.orderNumber.startsWith('NAV-HIST-') ||
+    Boolean(crmOrder.clientOrderCode?.startsWith('HIST-NAV-')) ||
+    crmOrder.billingMethod === 'HISTORICAL_CONTRACT';
+  if (isHistoricalContract && !hasPendingRealization) {
+    return null;
+  }
+
   const organizationId = crmOrder.organizationId;
   const clientName = crmOrder.client?.name || crmOrder.offer?.client?.name || 'Klient';
   const clientId = crmOrder.clientId || crmOrder.offer?.clientId || null;
