@@ -416,6 +416,30 @@ export function getDayBoundsUtc(
   };
 }
 
+/**
+ * Returns the earliest YYYY-MM-DD date eligible for unfinished/overdue task emails:
+ * strictly the 1st day of the current calendar month (e.g. "2026-12-01" throughout December),
+ * with a 3-day rollover window only on days 1..3 of a new month so yesterday's end-of-month
+ * tasks are still checked right after month transition.
+ */
+export function getCurrentMonthOverdueFloorIso(referenceDateIso: string): string {
+  const monthStartIso = `${referenceDateIso.slice(0, 7)}-01`;
+  const dayOfMonth = Number.parseInt(referenceDateIso.slice(8, 10), 10);
+  if (Number.isFinite(dayOfMonth) && dayOfMonth <= 3) {
+    const threeDaysBackIso = addCalendarDays(referenceDateIso, -3);
+    return threeDaysBackIso < monthStartIso ? threeDaysBackIso : monthStartIso;
+  }
+  return monthStartIso;
+}
+
+export function getCurrentMonthOverdueStartUtc(
+  referenceDateIso: string,
+  timezone = DEFAULT_BRIEFING_TIMEZONE
+): Date {
+  const floorIso = getCurrentMonthOverdueFloorIso(referenceDateIso);
+  return getDayBoundsUtc(floorIso, timezone).start;
+}
+
 export function formatCzechFullDate(dateStr: string): string {
   const date = new Date(`${dateStr}T12:00:00Z`);
   const formatted = new Intl.DateTimeFormat('cs-CZ', {
@@ -818,11 +842,13 @@ export function assembleWorkerBriefings(input: {
     }
   }
 
-  // 2b. Process today's + overdue open (unfinished) WorkOrders so workers can close/reschedule them in the same email
+  // 2b. Process today's + current-month overdue open (unfinished) WorkOrders so workers can close/reschedule them in the same email
   const todayDayMs = new Date(`${todayDate}T00:00:00Z`).getTime();
+  const todayMonthFloorIso = getCurrentMonthOverdueFloorIso(todayDate);
   for (const order of input.todayOrders ?? []) {
     if (!order.assignments.length) continue;
     const schedDayIso = dayInZone(order.scheduledAt, timezone);
+    if (schedDayIso < todayMonthFloorIso) continue;
     const schedDayMs = new Date(`${schedDayIso}T00:00:00Z`).getTime();
     const overdueDays =
       Number.isFinite(todayDayMs) && Number.isFinite(schedDayMs) && schedDayMs < todayDayMs
@@ -1387,7 +1413,7 @@ export async function loadDailyBriefingsForOrganization(
   const todayDate = addCalendarDays(targetDate, -1);
   const { start, end } = getDayBoundsUtc(targetDate, timezone);
   const { start: todayStart, end: todayEnd } = getDayBoundsUtc(todayDate, timezone);
-  const overdueLookbackStart = new Date(todayStart.getTime() - 60 * 24 * 60 * 60 * 1000);
+  const overdueLookbackStart = getCurrentMonthOverdueStartUtc(todayDate, timezone);
 
   const [orders, todayOrders, fieldPlans, directory] = await Promise.all([
     prisma.workOrder.findMany({
@@ -2481,13 +2507,15 @@ export function assembleManagerMorningDigest(input: {
 
   const olderOverdueItems: ManagerMorningDigestItem[] = [];
   const auditedStartMs = new Date(`${input.auditedDate}T00:00:00Z`).getTime();
+  const auditedMonthFloorIso = getCurrentMonthOverdueFloorIso(input.auditedDate);
   for (const order of input.olderOverdueOrders ?? []) {
     if (order.status === 'DONE' || order.status === 'CANCELLED') continue;
     if (seenIds.has(order.id)) continue;
-    seenIds.add(order.id);
 
     const pc = asPcObj(order.planningConstraints);
     const schedDayIso = dayInZone(order.scheduledAt, timezone);
+    if (schedDayIso < auditedMonthFloorIso) continue;
+    seenIds.add(order.id);
     const schedDayMs = new Date(`${schedDayIso}T00:00:00Z`).getTime();
     const daysPastAudited = Number.isFinite(schedDayMs)
       ? Math.max(2, Math.round((auditedStartMs - schedDayMs) / (24 * 60 * 60 * 1000)) + 1)
@@ -2760,7 +2788,7 @@ export async function loadManagerMorningDigestForOrganization(
   const auditedDate = options?.auditedDate || addCalendarDays(todayStr, -1);
   const { start, end } = getDayBoundsUtc(auditedDate, timezone);
   const rescheduleLookbackStart = new Date(start.getTime() - 12 * 60 * 60 * 1000);
-  const olderOverdueLookbackStart = new Date(start.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const olderOverdueLookbackStart = getCurrentMonthOverdueStartUtc(auditedDate, timezone);
 
   const select = {
     id: true,

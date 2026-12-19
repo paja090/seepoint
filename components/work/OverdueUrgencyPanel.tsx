@@ -43,8 +43,19 @@ export function OverdueUrgencyPanel({
     let totalOverdue = 0;
     let maxGlobalDays = 0;
 
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const threeDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3);
+    const floorDate =
+      now.getDate() <= 3 && threeDaysAgo.getTime() < monthStart.getTime()
+        ? threeDaysAgo
+        : monthStart;
+
     for (const order of orders) {
       if (order.status === 'DONE' || order.status === 'CANCELLED') continue;
+      const schedDate = new Date(order.scheduledAt);
+      if (Number.isNaN(schedDate.getTime()) || schedDate.getTime() < floorDate.getTime()) {
+        continue;
+      }
       const info = getWorkOrderOverdueInfo(order, now);
       if (!info.isOverdue) continue;
       totalOverdue++;

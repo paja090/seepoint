@@ -38,12 +38,20 @@ export default async function WorkPlanPage({ searchParams }: { searchParams: Pro
     ? (rawInitialFilter as 'open' | 'overdue' | 'today' | 'week' | 'urgent' | 'invoicing' | 'history' | 'all')
     : undefined;
 
-  // 1. Ensure active CRM realizations are reflected in WorkOrders
+  // 1. Ensure active CRM realizations requiring installation are reflected in WorkOrders
+  // (exclude pre-installed historical navigation contracts ZAK-HIST-* whose boards already hang)
   const unlinkedCrmOrders = await prisma.crmOrder.findMany({
     where: {
       organizationId: user.organizationId,
+      orderNumber: { not: { startsWith: 'ZAK-HIST-' } },
       workOrders: { none: {} },
-      realizations: { some: {} },
+      realizations: {
+        some: {
+          status: {
+            notIn: ['INSTALLED', 'PHOTOGRAPHED', 'DELIVERED_TO_CLIENT', 'COMPLETED'],
+          },
+        },
+      },
       status: { notIn: ['CANCELLED', 'COMPLETED'] },
     },
     select: { id: true },
